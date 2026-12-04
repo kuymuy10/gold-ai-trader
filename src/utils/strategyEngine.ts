@@ -1,5 +1,4 @@
 import type {
-  DaySessionLevels,
   M15Candle,
   SessionPhase,
   StrategySettings,

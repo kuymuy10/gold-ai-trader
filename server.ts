@@ -9,7 +9,6 @@ import WebSocket from 'ws';
 import type { Request, Response } from 'express';
 import {
   calculateTieredAutoLot,
-  DEFAULT_STRATEGY_SETTINGS,
   derivePreviousDayRangeFromCandles,
   determineSessionPhase,
   evaluateUsdNewsClearance,
@@ -26,7 +25,6 @@ import {
   runEmaStochasticProBacktest,
 } from './src/utils/emaStochasticPro.ts';
 import {
-  computeSpreadMetrics,
   DEFAULT_SYMBOL_SPEC,
   evaluateDynamicSpread,
   getEffectiveSideClosingPrice,
@@ -128,9 +126,7 @@ import type {
   NormalizedTick,
   ParsedTelegramSignal,
   PlanPricing,
-  RiskEventRecord,
   SessionPhase,
-  SignalHistoryEntry,
   SignalSourceMode,
   SpreadSampleRecord,
   StrategySettings,
@@ -905,7 +901,6 @@ function getUserBotSnapshot(user: StoredUser, nowMs = Date.now()): BotStateSnaps
     ? getTickerAllHistorySnapshot()
     : { m1Candles: [], m5Candles: [], m15Candles: [], h1Candles: [] };
 
-  const livePrice = feedInfo.allowed && !feedInfo.reconnecting ? getEffectiveProxyPrice(nowMs) : null;
   const strategyModule = 'EMA_STOCHASTIC_PRO' as const;
   const phaseRes = determineSessionPhase(clock.minutes, user.settings, clock.isWeekend);
   const newsStatus = evaluateUsdNewsClearance(clock.minutes, user.settings);

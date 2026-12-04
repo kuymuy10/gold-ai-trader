@@ -32,8 +32,8 @@
 │   ├── types/                 # Shared TypeScript interfaces
 │   └── utils/                 # EMA Stochastic Pro, Single-Price Pricing, Telegram parser, and risk-sizing engines
 ├── tests/                     # Automated strategy, single-price, Telegram parser, multi-broker, and execution unit tests
-├── Procfile                   # Railway start process definition (web: npm start)
-├── railway.json               # Railway build & /api/health deployment config
+├── Procfile                   # Railway start process definition (web: bun run start)
+├── railway.json               # Railway Railpack build & /api/health deployment config
 ├── index.html                 # Vite entry HTML
 ├── package.json               # Dependencies and build/start scripts
 ├── .env.example               # Environment variable template (no real secrets)
@@ -45,7 +45,7 @@
 
 1. Push the repository to GitHub (`git init`, `git add .`, `git commit -m "Deploy Gold AI Trader"`, `git remote add origin ...`, `git push -u origin main`). Never commit `.env`.
 2. In **Railway**, click **New Project -> Deploy from GitHub repo** and select your repository.
-3. Railway reads `railway.json` and `Procfile` automatically (`npm ci && npm run build` then `npm start`, healthcheck at `/api/health` returning `{ "status": "ok" }`).
+3. Railway reads `railway.json` and `Procfile` automatically (Railpack installs dependencies from `bun.lock`, runs `bun run build`, then `bun run start`, with healthcheck at `/api/health` returning `{ "status": "ok" }`).
 4. Open **Variables** in Railway and set:
    - `GEMINI_API_KEY` — Google Gemini API key
    - `TELEGRAM_API_ID` — Numeric API ID from `my.telegram.org`
@@ -62,15 +62,15 @@
 
 ```bash
 cp .env.example .env
-npm install
-npm run dev
+bun install
+bun run dev
 ```
 
 Production build & start:
 
 ```bash
-npm run build
-npm start
+bun run build
+bun run start
 ```
 
 Run tests and checks:

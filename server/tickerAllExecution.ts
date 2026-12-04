@@ -7,7 +7,6 @@ import type {
   TradeSignal,
 } from '../src/types/connectivity.ts';
 import {
-  getEffectiveSideEntryPrice,
   roundToDigits,
 } from '../src/utils/dynamicSpread.ts';
 import { mergeEmaProConfig } from '../src/utils/emaStochasticPro.ts';
@@ -45,7 +44,6 @@ export function validateExecutionGate(params: {
     latestMarketPrice,
     latestTick,
     symbolSpec,
-    spreadEvaluation,
     feedConnected,
     isWeekend,
     nowMs = Date.now(),

@@ -33,7 +33,6 @@ import type {
 import {
   DEFAULT_SYMBOL_SPEC,
   evaluateDynamicSpread,
-  getEffectiveSideEntryPrice,
   roundToDigits,
 } from './dynamicSpread.ts';
 import {
@@ -980,7 +979,6 @@ export function evaluateEmaStochasticProSignal(params: {
     levels,
     phase,
     latestPrice,
-    spreadPips = null,
     accountEquity,
     openPositionsCount = 0,
     dailyPnlPct = 0,
@@ -1955,7 +1953,6 @@ function executeBacktestSimulation(params: {
     maxAutoLotCap = settings.maxAutoLotCap || 0.5,
     lastUpdatedAt = null,
     masterFeedConnected = true,
-    spreadFilterMode = 'DYNAMIC_ALL_SESSION',
   } = params;
 
   const cfg = mergeEmaProConfig(settings.emaPro);
@@ -2112,7 +2109,6 @@ function executeBacktestSimulation(params: {
 
   const slippageDollarsPerPrice = slippagePips * symbolSpec.pointSize;
   const simSpreadHistory: SpreadSampleRecord[] = observedSamples.slice(-120).map((s) => ({ ...s }));
-  const { series: atrSeries } = calculateATR(workingBars, cfg.atrPeriod);
 
   // Advancing M15 & H1 pointers keep chronological slicing fast without look-ahead
   let m15Ptr = 0;

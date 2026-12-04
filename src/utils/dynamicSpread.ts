@@ -3,7 +3,6 @@ import type {
   BrokerAccountSetup,
   BrokerAccountVariant,
   DynamicSpreadEvaluation,
-  SpreadClassification,
   SpreadSampleRecord,
   SpreadSensitivity,
   SpreadWindowStats,
