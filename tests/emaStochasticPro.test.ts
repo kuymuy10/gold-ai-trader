@@ -82,16 +82,18 @@ function buildTrendSeries(
   count: number,
   direction: 'UP' | 'DOWN' | 'FLAT',
   stepMs: number,
-  startPrice = 2650
+  startPrice = 2650,
+  endAtUtcMs = Date.UTC(2026, 10, 16, 13, 0, 0)
 ): M15Candle[] {
   const out: M15Candle[] = [];
+  const baseMs = endAtUtcMs - count * stepMs;
   let px = startPrice;
   for (let i = 0; i < count; i += 1) {
     if (direction === 'FLAT') {
       const wiggle = i % 2 === 0 ? 0.15 : -0.15;
       const o = px;
       const c = px + wiggle;
-      out.push(makeCandle(i, o, Math.max(o, c) + 0.25, Math.min(o, c) - 0.25, c, stepMs));
+      out.push(makeCandle(i, o, Math.max(o, c) + 0.25, Math.min(o, c) - 0.25, c, stepMs, true, baseMs));
       px = c;
     } else {
       const drift = direction === 'UP' ? 0.55 : -0.55;
@@ -100,7 +102,7 @@ function buildTrendSeries(
       const c = o + drift + wave * 0.25;
       const h = Math.max(o, c) + 1.1;
       const l = Math.min(o, c) - 1.1;
-      out.push(makeCandle(i, o, h, l, c, stepMs));
+      out.push(makeCandle(i, o, h, l, c, stepMs, true, baseMs));
       px = c;
     }
   }
@@ -275,10 +277,9 @@ async function main() {
   await runTest('4. 10-point BUY & SELL candidate generation and direction toggles', () => {
     const h1 = buildTrendSeries(220, 'UP', 60 * 60_000, 2550);
     const m15 = buildTrendSeries(220, 'UP', 15 * 60_000, 2600);
-    // Construct M5 uptrend with pullback and Stoch oversold cross on final closed bar
-    const m5Base = buildTrendSeries(215, 'UP', 5 * 60_000, 2620);
+    const tailBaseMs = Date.UTC(2026, 10, 16, 13, 0, 0) - 221 * 5 * 60_000;
+    const m5Base = buildTrendSeries(215, 'UP', 5 * 60_000, 2620, tailBaseMs + 215 * 5 * 60_000);
     const lastBasePx = m5Base[m5Base.length - 1].close;
-    // Dip toward EMA21/EMA9 then strong bullish close
     const pullbackOffsets = [-2.5, -3.5, -4.5, -3.8, -1.8, +1.5];
     const m5 = [...m5Base];
     let cur = lastBasePx;
@@ -291,7 +292,9 @@ async function main() {
           Math.max(cur, next) + 1.2,
           Math.min(cur, next) - 1.2,
           next,
-          5 * 60_000
+          5 * 60_000,
+          true,
+          tailBaseMs
         )
       );
       cur = next;
@@ -735,8 +738,8 @@ async function main() {
     assert.equal(typeof summary.profitFactor, 'number');
   });
 
-  // 10. Four Independent Trading Setups (Continuation BUY/SELL + Reversal BUY/SELL independent of H1 EMA50 vs EMA200)
-  await runTest('10. Four independent setups: Continuation BUY/SELL & Reversal BUY/SELL', () => {
+  // 10. Strict H1+M15 Agreement, Oversold/Overbought Stoch Filter, 20-50 Chop Exclusion & 2-Target Model (TP1 1:1.5 / TP2 1:2.5)
+  await runTest('10. Strict H1+M15 agreement, Stoch extreme filter, 20-50 chop & H1/M15 conflict rejection, and 2-TP targets', () => {
     const settings: StrategySettings = {
       ...DEFAULT_STRATEGY_SETTINGS,
       strategyMode: 'EMA_STOCHASTIC_PRO',
@@ -745,31 +748,34 @@ async function main() {
       emaPro: mergeEmaProConfig({ allowBuy: true, allowSell: true }),
     };
 
-    // Wave trend generator so k=2 swings & M15 structure are cleanly formed without look-ahead
+    const endMs = Date.UTC(2026, 10, 16, 13, 0, 0); // 15:00 CAT (liquid London/NY session)
+
     const makeWaveTrend = (
       n: number,
       dir: 'UP' | 'DOWN',
       stepMs: number,
-      start: number
+      start: number,
+      endAtMs = endMs
     ): M15Candle[] => {
       const r: M15Candle[] = [];
+      const baseMs = endAtMs - n * stepMs;
       let p = start;
       const s = dir === 'UP' ? 1 : -1;
       const pattern = [0.8, 1.0, 1.2, 0.9, -0.4, -0.7, -0.3, 0.9, 1.3, 1.1];
       for (let i = 0; i < n; i += 1) {
         const c = p + s * pattern[i % pattern.length];
-        r.push(makeCandle(i, p, Math.max(p, c) + 0.9, Math.min(p, c) - 0.9, c, stepMs));
+        r.push(makeCandle(i, p, Math.max(p, c) + 0.9, Math.min(p, c) - 0.9, c, stepMs, true, baseMs));
         p = c;
       }
       return r;
     };
 
-    // Helper to synthesize bars from close targets with clear wicks & realistic ranges
     const buildFromCloses = (
       closes: Array<{ o?: number; h?: number; l?: number; c: number }>,
       stepMs = 5 * 60_000,
       startIdx = 0,
-      prevClose?: number
+      prevClose?: number,
+      baseMs = endMs - (startIdx + closes.length) * stepMs
     ): M15Candle[] => {
       const out: M15Candle[] = [];
       let prev = prevClose ?? closes[0]?.c ?? 2650;
@@ -779,30 +785,43 @@ async function main() {
         const c = pt.c;
         const h = pt.h ?? Math.max(o, c) + 0.9;
         const l = pt.l ?? Math.min(o, c) - 0.9;
-        out.push(makeCandle(startIdx + i, o, h, l, c, stepMs));
+        out.push(makeCandle(startIdx + i, o, h, l, c, stepMs, true, baseMs));
         prev = c;
       }
       return out;
     };
 
-    // A. CONTINUATION BUY (H1 bull + M15 bull + M5 EMA9 > EMA21 pullback + Bull FVG + Stoch cross in 20-50 band)
+    // A. CONTINUATION BUY (H1 bull + M15 bull + pullback to M15/M5 EMA21 + Stoch <= 20 oversold cross + 2-TP 1:1.5 / 1:2.5)
     const h1Bull = makeWaveTrend(220, 'UP', 60 * 60_000, 2500);
-    const m15Bull = makeWaveTrend(220, 'UP', 15 * 60_000, 2580);
-    const m5BaseUp = makeWaveTrend(205, 'UP', 5 * 60_000, 2600);
+    const m15Bull = makeWaveTrend(220, 'UP', 15 * 60_000, 2580, endMs);
+    // Place an earlier confirmed swing high wick (idx = length - 4, with swingStrength=2) so dealingRangeHigh sits well above entry and entry is not trapped in deep >68% premium
+    const m15BullSwingIdx = m15Bull.length - 4;
+    m15Bull[m15BullSwingIdx] = {
+      ...m15Bull[m15BullSwingIdx],
+      high: Number((m15Bull[m15BullSwingIdx].high + 45.0).toFixed(2)),
+    };
+
+    const m5BuyBaseMs = endMs - 219 * 5 * 60_000;
+    const m5BaseUp = makeWaveTrend(205, 'UP', 5 * 60_000, 2600, m5BuyBaseMs + 205 * 5 * 60_000);
     const baseBuy = m5BaseUp[m5BaseUp.length - 1].close;
+    // Push a quick high first so 14-bar range spans upward, then pull sharply into oversold <=20 touching EMA21, then turn up cleanly
     const contBuyTail = [
-      { o: baseBuy, h: baseBuy + 0.8, l: baseBuy - 0.3, c: baseBuy + 0.5 },
-      { o: baseBuy + 0.5, h: baseBuy + 4.4, l: baseBuy + 0.4, c: baseBuy + 4.2 }, // Bull FVG [baseBuy+0.8 .. baseBuy+3.8]
-      { o: baseBuy + 4.2, h: baseBuy + 5.8, l: baseBuy + 3.8, c: baseBuy + 5.4 },
-      { o: baseBuy + 5.4, h: baseBuy + 5.5, l: baseBuy + 4.0, c: baseBuy + 4.3 },
-      { o: baseBuy + 4.3, h: baseBuy + 4.4, l: baseBuy + 3.0, c: baseBuy + 3.3 },
-      { o: baseBuy + 3.3, h: baseBuy + 3.4, l: baseBuy + 2.2, c: baseBuy + 2.5 },
-      { o: baseBuy + 2.5, h: baseBuy + 2.6, l: baseBuy + 1.5, c: baseBuy + 1.8 },
-      { o: baseBuy + 1.8, h: baseBuy + 1.9, l: baseBuy + 1.0, c: baseBuy + 1.3 }, // Pullback inside FVG & EMA9/21
-      { o: baseBuy + 1.3, h: baseBuy + 2.7, l: baseBuy + 1.2, c: baseBuy + 2.5 }, // Initial turn up
-      { o: baseBuy + 2.5, h: baseBuy + 3.9, l: baseBuy + 2.3, c: baseBuy + 3.7 }, // Confirmed bullish close & Stoch %K > %D
+      { o: baseBuy, h: baseBuy + 3.5, l: baseBuy - 0.3, c: baseBuy + 3.0 },
+      { o: baseBuy + 3.0, h: baseBuy + 6.0, l: baseBuy + 2.8, c: baseBuy + 5.6 },
+      { o: baseBuy + 5.6, h: baseBuy + 5.8, l: baseBuy + 3.0, c: baseBuy + 3.2 },
+      { o: baseBuy + 3.2, h: baseBuy + 3.4, l: baseBuy + 1.0, c: baseBuy + 1.2 },
+      { o: baseBuy + 1.2, h: baseBuy + 1.4, l: baseBuy - 0.8, c: baseBuy - 0.5 },
+      { o: baseBuy - 0.5, h: baseBuy - 0.2, l: baseBuy - 2.4, c: baseBuy - 2.1 },
+      { o: baseBuy - 2.1, h: baseBuy - 1.8, l: baseBuy - 3.6, c: baseBuy - 3.4 },
+      { o: baseBuy - 3.4, h: baseBuy - 3.0, l: baseBuy - 4.8, c: baseBuy - 4.6 },
+      { o: baseBuy - 4.6, h: baseBuy - 4.2, l: baseBuy - 5.8, c: baseBuy - 5.5 }, // Deep oversold < 10
+      { o: baseBuy - 5.5, h: baseBuy - 5.2, l: baseBuy - 6.6, c: baseBuy - 6.4 }, // Fresh low
+      { o: baseBuy - 6.4, h: baseBuy - 5.4, l: baseBuy - 6.7, c: baseBuy - 5.6 }, // Oversold bounce bar 1
+      { o: baseBuy - 5.6, h: baseBuy - 3.9, l: baseBuy - 5.7, c: baseBuy - 4.1 }, // Bounce bar 2
+      { o: baseBuy - 4.1, h: baseBuy - 3.2, l: baseBuy - 4.4, c: baseBuy - 3.3 }, // Pullback bar touching EMA21 zone
+      { o: baseBuy - 3.3, h: baseBuy - 1.5, l: baseBuy - 3.5, c: baseBuy - 1.7 }, // Confirmed bullish close >=35% & Stoch bull cross < 50
     ];
-    const m5ContBuy = [...m5BaseUp, ...buildFromCloses(contBuyTail, 5 * 60_000, m5BaseUp.length, baseBuy)];
+    const m5ContBuy = [...m5BaseUp, ...buildFromCloses(contBuyTail, 5 * 60_000, m5BaseUp.length, baseBuy, m5BuyBaseMs)];
     const resContBuy = evaluateEmaStochasticProSignal({
       h1Candles: h1Bull,
       m15Candles: m15Bull,
@@ -811,31 +830,46 @@ async function main() {
       levels: createFreshDayLevels('2026-11-16'),
       phase: 'LONDON_SESSION',
       latestPrice: m5ContBuy[m5ContBuy.length - 1].close,
-      spreadPips: 25,
       accountEquity: 1000,
       nowMs: m5ContBuy[m5ContBuy.length - 1].openTimeMs + 5 * 60_000,
     });
     assert.equal(resContBuy.signal.action, 'BUY', `Expected CONTINUATION_BUY, got WAIT: ${resContBuy.signal.blockReason} (${resContBuy.signal.conditions.filter((c) => !c.passed).map((c) => c.label + ':' + c.detail).join('; ')})`);
     assert.equal(resContBuy.analysis.activeSetupType, 'CONTINUATION_BUY');
+    assert.equal(resContBuy.signal.tp3, null, 'TP3 must be removed (null)');
+    assert.equal(resContBuy.signal.target, resContBuy.signal.tp2, 'Final target must be TP2 (1:2.5)');
+    const buySlDist = Math.abs(resContBuy.signal.entry! - resContBuy.signal.stop!);
+    assert.ok(Math.abs(Math.abs(resContBuy.signal.tp1! - resContBuy.signal.entry!) / buySlDist - 1.5) < 0.03, 'TP1 must be 1:1.5');
+    assert.ok(Math.abs(Math.abs(resContBuy.signal.tp2! - resContBuy.signal.entry!) / buySlDist - 2.5) < 0.03, 'TP2 must be 1:2.5');
 
-    // B. CONTINUATION SELL (H1 bear + M15 bear + M5 EMA9 < EMA21 pullback + Bear FVG + Stoch cross in 50-80 band)
+    // B. CONTINUATION SELL (H1 bear + M15 bear + overbought >= 80 cross + 2-TP 1:1.5 / 1:2.5)
     const h1Bear = makeWaveTrend(220, 'DOWN', 60 * 60_000, 2900);
-    const m15Bear = makeWaveTrend(220, 'DOWN', 15 * 60_000, 2820);
-    const m5BaseDown = makeWaveTrend(205, 'DOWN', 5 * 60_000, 2800);
+    const m15Bear = makeWaveTrend(220, 'DOWN', 15 * 60_000, 2820, endMs);
+    const m15BearSwingIdx = m15Bear.length - 4;
+    m15Bear[m15BearSwingIdx] = {
+      ...m15Bear[m15BearSwingIdx],
+      low: Number((m15Bear[m15BearSwingIdx].low - 45.0).toFixed(2)),
+    };
+
+    const m5SellBaseMs = endMs - 219 * 5 * 60_000;
+    const m5BaseDown = makeWaveTrend(205, 'DOWN', 5 * 60_000, 2800, m5SellBaseMs + 205 * 5 * 60_000);
     const baseSell = m5BaseDown[m5BaseDown.length - 1].close;
     const contSellTail = [
-      { o: baseSell, h: baseSell + 0.3, l: baseSell - 0.8, c: baseSell - 0.5 },
-      { o: baseSell - 0.5, h: baseSell - 0.4, l: baseSell - 4.4, c: baseSell - 4.2 }, // Bear FVG [baseSell-3.8 .. baseSell-0.8]
-      { o: baseSell - 4.2, h: baseSell - 3.8, l: baseSell - 5.8, c: baseSell - 5.4 },
-      { o: baseSell - 5.4, h: baseSell - 4.0, l: baseSell - 5.5, c: baseSell - 4.3 },
-      { o: baseSell - 4.3, h: baseSell - 3.0, l: baseSell - 4.4, c: baseSell - 3.3 },
-      { o: baseSell - 3.3, h: baseSell - 2.2, l: baseSell - 3.4, c: baseSell - 2.5 },
-      { o: baseSell - 2.5, h: baseSell - 1.5, l: baseSell - 2.6, c: baseSell - 1.8 },
-      { o: baseSell - 1.8, h: baseSell - 1.0, l: baseSell - 1.9, c: baseSell - 1.3 },
-      { o: baseSell - 1.3, h: baseSell - 1.2, l: baseSell - 2.7, c: baseSell - 2.5 }, // Initial turn down
-      { o: baseSell - 2.5, h: baseSell - 2.3, l: baseSell - 3.9, c: baseSell - 3.7 }, // Confirmed bearish close & Stoch %K < %D
+      { o: baseSell, h: baseSell + 0.3, l: baseSell - 3.5, c: baseSell - 3.0 },
+      { o: baseSell - 3.0, h: baseSell - 2.8, l: baseSell - 6.0, c: baseSell - 5.6 },
+      { o: baseSell - 5.6, h: baseSell - 3.0, l: baseSell - 5.8, c: baseSell - 3.2 },
+      { o: baseSell - 3.2, h: baseSell - 1.0, l: baseSell - 3.4, c: baseSell - 1.2 },
+      { o: baseSell - 1.2, h: baseSell + 0.8, l: baseSell - 1.4, c: baseSell + 0.5 },
+      { o: baseSell + 0.5, h: baseSell + 2.4, l: baseSell + 0.2, c: baseSell + 2.1 },
+      { o: baseSell + 2.1, h: baseSell + 3.6, l: baseSell + 1.8, c: baseSell + 3.4 },
+      { o: baseSell + 3.4, h: baseSell + 4.8, l: baseSell + 3.0, c: baseSell + 4.6 },
+      { o: baseSell + 4.6, h: baseSell + 5.8, l: baseSell + 4.2, c: baseSell + 5.5 }, // Deep overbought >= 90
+      { o: baseSell + 5.5, h: baseSell + 6.6, l: baseSell + 5.2, c: baseSell + 6.4 },
+      { o: baseSell + 6.4, h: baseSell + 6.7, l: baseSell + 5.4, c: baseSell + 5.6 },
+      { o: baseSell + 5.6, h: baseSell + 5.7, l: baseSell + 3.9, c: baseSell + 4.1 },
+      { o: baseSell + 4.1, h: baseSell + 4.4, l: baseSell + 3.2, c: baseSell + 3.3 },
+      { o: baseSell + 3.3, h: baseSell + 3.5, l: baseSell + 1.5, c: baseSell + 1.7 },
     ];
-    const m5ContSell = [...m5BaseDown, ...buildFromCloses(contSellTail, 5 * 60_000, m5BaseDown.length, baseSell)];
+    const m5ContSell = [...m5BaseDown, ...buildFromCloses(contSellTail, 5 * 60_000, m5BaseDown.length, baseSell, m5SellBaseMs)];
     const resContSell = evaluateEmaStochasticProSignal({
       h1Candles: h1Bear,
       m15Candles: m15Bear,
@@ -844,89 +878,56 @@ async function main() {
       levels: createFreshDayLevels('2026-11-16'),
       phase: 'LONDON_SESSION',
       latestPrice: m5ContSell[m5ContSell.length - 1].close,
-      spreadPips: 25,
       accountEquity: 1000,
       nowMs: m5ContSell[m5ContSell.length - 1].openTimeMs + 5 * 60_000,
     });
     assert.equal(resContSell.signal.action, 'SELL', `Expected CONTINUATION_SELL, got WAIT: ${resContSell.signal.blockReason} (${resContSell.signal.conditions.filter((c) => !c.passed).map((c) => c.label + ':' + c.detail).join('; ')})`);
     assert.equal(resContSell.analysis.activeSetupType, 'CONTINUATION_SELL');
+    assert.equal(resContSell.signal.tp3, null);
+    assert.equal(resContSell.signal.target, resContSell.signal.tp2);
 
-    // C. BULLISH REVERSAL BUY (Explicitly valid even when H1 EMA50 < EMA200)
-    const revBuyPts: Array<{ o?: number; h?: number; l?: number; c: number }> = [];
-    for (let i = 0; i < 55; i += 1) {
-      revBuyPts.push({ c: 2740 - i * 0.7 });
-    }
-    // Lower swing high -> lower swing low (establishes BEARISH structure) -> sweep below swing low + rejection -> CHoCH above swing high
-    const b0 = revBuyPts[revBuyPts.length - 1].c; // ~2701.5
-    const revBuyTail = [
-      { o: b0, h: b0 + 1.0, l: b0 - 0.5, c: b0 + 0.5 },       // 55
-      { o: b0 + 0.5, h: b0 + 3.0, l: b0, c: b0 + 2.2 },      // 56: swing high (high = b0+3.0)
-      { o: b0 + 2.2, h: b0 + 2.3, l: b0 - 0.5, c: b0 - 0.2 },// 57
-      { o: b0 - 0.2, h: b0, l: b0 - 2.0, c: b0 - 1.5 },      // 58: breaks prev lows -> confirms BEARISH
-      { o: b0 - 1.5, h: b0 - 0.8, l: b0 - 3.0, c: b0 - 2.2 },// 59: swing low (low = b0-3.0)
-      { o: b0 - 2.2, h: b0 - 0.5, l: b0 - 2.3, c: b0 - 0.8 },// 60
-      { o: b0 - 0.8, h: b0 + 1.2, l: b0 - 1.0, c: b0 + 0.8 },// 61: swing high @ b0+1.2
-      { o: b0 + 0.8, h: b0 + 0.9, l: b0 - 1.5, c: b0 - 1.2 },// 62
-      { o: b0 - 1.2, h: b0 - 0.4, l: b0 - 2.4, c: b0 - 2.0 },// 63
-      // 64: Sweep below swing low (b0-3.0), reject and close back above b0-3.0
-      { o: b0 - 2.0, h: b0 - 1.4, l: b0 - 4.2, c: b0 - 1.5 },
-      // 65: Bullish close above swing high (b0+1.2) -> triggers CHOCH_BULL + bullish Stoch cross < 65
-      { o: b0 - 1.5, h: b0 + 2.0, l: b0 - 1.8, c: b0 + 1.8 },
-    ];
-    const m5RevBuy = buildFromCloses([...revBuyPts, ...revBuyTail]);
-    const resRevBuy = evaluateEmaStochasticProSignal({
-      h1Candles: h1Bear, // H1 EMA50 < EMA200! Must NOT block valid reversal BUY
-      m15Candles: m15Bear,
-      m5Candles: m5RevBuy,
-      settings,
-      levels: createFreshDayLevels('2026-11-16'),
-      phase: 'LONDON_SESSION',
-      latestPrice: m5RevBuy[m5RevBuy.length - 1].close,
-      spreadPips: 25,
-      accountEquity: 1000,
-      nowMs: m5RevBuy[m5RevBuy.length - 1].openTimeMs + 5 * 60_000,
-    });
-    assert.ok(resRevBuy.analysis.h1.ema50! < resRevBuy.analysis.h1.ema200!, 'H1 must be bearish for reversal BUY test');
-    assert.equal(resRevBuy.signal.action, 'BUY', `Expected REVERSAL_BUY despite H1 bearish, got WAIT: ${resRevBuy.signal.blockReason}`);
-    assert.equal(resRevBuy.analysis.activeSetupType, 'REVERSAL_BUY');
-
-    // D. BEARISH REVERSAL SELL (Explicitly valid even when H1 EMA50 > EMA200)
-    const revSellPts: Array<{ o?: number; h?: number; l?: number; c: number }> = [];
-    for (let i = 0; i < 55; i += 1) {
-      revSellPts.push({ c: 2660 + i * 0.7 });
-    }
-    const s0 = revSellPts[revSellPts.length - 1].c;
-    const revSellTail = [
-      { o: s0, h: s0 + 0.5, l: s0 - 1.0, c: s0 - 0.5 },       // 55
-      { o: s0 - 0.5, h: s0, l: s0 - 3.0, c: s0 - 2.2 },      // 56: swing low (low = s0-3.0)
-      { o: s0 - 2.2, h: s0 + 0.5, l: s0 - 2.3, c: s0 + 0.2 },// 57
-      { o: s0 + 0.2, h: s0 + 2.0, l: s0, c: s0 + 1.5 },      // 58: breaks prev highs -> BULLISH
-      { o: s0 + 1.5, h: s0 + 3.0, l: s0 + 0.8, c: s0 + 2.2 },// 59: swing high (high = s0+3.0)
-      { o: s0 + 2.2, h: s0 + 2.3, l: s0 + 0.5, c: s0 + 0.8 },// 60
-      { o: s0 + 0.8, h: s0 + 1.0, l: s0 - 1.2, c: s0 - 0.8 },// 61: swing low @ s0-1.2
-      { o: s0 - 0.8, h: s0 + 1.5, l: s0 - 0.9, c: s0 + 1.2 },// 62
-      { o: s0 + 1.2, h: s0 + 2.4, l: s0 + 0.4, c: s0 + 2.0 },// 63
-      // 64: Sweep above swing high (s0+3.0), reject and close back below s0+3.0
-      { o: s0 + 2.0, h: s0 + 4.2, l: s0 + 1.4, c: s0 + 1.5 },
-      // 65: Bearish close below swing low (s0-1.2) -> triggers CHOCH_BEAR + bearish Stoch cross > 35
-      { o: s0 + 1.5, h: s0 + 1.8, l: s0 - 2.0, c: s0 - 1.8 },
-    ];
-    const m5RevSell = buildFromCloses([...revSellPts, ...revSellTail]);
-    const resRevSell = evaluateEmaStochasticProSignal({
-      h1Candles: h1Bull, // H1 EMA50 > EMA200! Must NOT block valid reversal SELL
+    // C. H1 & M15 CONFLICT REJECTION (H1 bearish vs M15 bullish MUST skip)
+    const resConflict = evaluateEmaStochasticProSignal({
+      h1Candles: h1Bear,
       m15Candles: m15Bull,
-      m5Candles: m5RevSell,
+      m5Candles: m5ContBuy,
       settings,
       levels: createFreshDayLevels('2026-11-16'),
       phase: 'LONDON_SESSION',
-      latestPrice: m5RevSell[m5RevSell.length - 1].close,
-      spreadPips: 25,
+      latestPrice: m5ContBuy[m5ContBuy.length - 1].close,
       accountEquity: 1000,
-      nowMs: m5RevSell[m5RevSell.length - 1].openTimeMs + 5 * 60_000,
+      nowMs: m5ContBuy[m5ContBuy.length - 1].openTimeMs + 5 * 60_000,
     });
-    assert.ok(resRevSell.analysis.h1.ema50! > resRevSell.analysis.h1.ema200!, 'H1 must be bullish for reversal SELL test');
-    assert.equal(resRevSell.signal.action, 'SELL', `Expected REVERSAL_SELL despite H1 bullish, got WAIT: ${resRevSell.signal.blockReason}`);
-    assert.equal(resRevSell.analysis.activeSetupType, 'REVERSAL_SELL');
+    assert.equal(resConflict.signal.action, 'WAIT', 'H1 & M15 conflict must skip trade');
+    assert.match(resConflict.signal.blockReason ?? '', /H1 & M15 trend conflict/i);
+
+    // D. STOCHASTIC 20-50 CHOPPY ZONE REJECTION (Bull cross at ~32 without ever dipping <= 20 must be skipped)
+    const midBandBaseMs = endMs - 213 * 5 * 60_000;
+    const m5MidBase = makeWaveTrend(205, 'UP', 5 * 60_000, 2600, midBandBaseMs + 205 * 5 * 60_000);
+    const midBasePx = m5MidBase[m5MidBase.length - 1].close;
+    const midBandTail = [
+      { o: midBasePx, h: midBasePx + 5.5, l: midBasePx - 0.2, c: midBasePx + 5.0 },
+      { o: midBasePx + 5.0, h: midBasePx + 5.2, l: midBasePx + 1.0, c: midBasePx + 1.5 },
+      { o: midBasePx + 1.5, h: midBasePx + 2.0, l: midBasePx - 4.0, c: midBasePx - 1.5 },
+      { o: midBasePx - 1.5, h: midBasePx - 1.0, l: midBasePx - 2.2, c: midBasePx - 1.7 }, // Stoch ~ 30 (NOT <= 20)
+      { o: midBasePx - 1.7, h: midBasePx - 1.2, l: midBasePx - 2.1, c: midBasePx - 1.3 },
+      { o: midBasePx - 1.3, h: midBasePx - 0.5, l: midBasePx - 1.5, c: midBasePx - 0.7 },
+      { o: midBasePx - 0.7, h: midBasePx + 0.2, l: midBasePx - 0.9, c: midBasePx + 0.0 }, // Crosses inside 20-50 chop
+      { o: midBasePx + 0.0, h: midBasePx + 1.1, l: midBasePx - 0.2, c: midBasePx + 0.9 },
+    ];
+    const m5MidBand = [...m5MidBase, ...buildFromCloses(midBandTail, 5 * 60_000, m5MidBase.length, midBasePx, midBandBaseMs)];
+    const resMidChop = evaluateEmaStochasticProSignal({
+      h1Candles: h1Bull,
+      m15Candles: m15Bull,
+      m5Candles: m5MidBand,
+      settings,
+      levels: createFreshDayLevels('2026-11-16'),
+      phase: 'LONDON_SESSION',
+      latestPrice: m5MidBand[m5MidBand.length - 1].close,
+      accountEquity: 1000,
+      nowMs: m5MidBand[m5MidBand.length - 1].openTimeMs + 5 * 60_000,
+    });
+    assert.equal(resMidChop.signal.action, 'WAIT', 'Stochastic cross inside 20-50 choppy band must be skipped');
   });
 
   // 11. Rejection Guards: Chop market, unconfirmed Stoch cross, false breakout w/o rejection close, late-entry chase & duplicate signalId
@@ -966,9 +967,10 @@ async function main() {
     assert.notEqual(smcFalseBreak.lastSweep?.direction, 'BULLISH', 'Breakdown close without rejection must not emit bullish sweep');
 
     // c) Late-entry chase rejection (close far beyond EMA21 after huge spike bar)
-    const m5Chase = buildTrendSeries(210, 'UP', 5 * 60_000, 2600);
+    const chaseBaseMs = Date.UTC(2026, 10, 16, 13, 0, 0) - 211 * 5 * 60_000;
+    const m5Chase = buildTrendSeries(210, 'UP', 5 * 60_000, 2600, chaseBaseMs + 210 * 5 * 60_000);
     const lastChase = m5Chase[m5Chase.length - 1];
-    m5Chase.push(makeCandle(210, lastChase.close, lastChase.close + 22, lastChase.close - 0.5, lastChase.close + 20, 5 * 60_000));
+    m5Chase.push(makeCandle(210, lastChase.close, lastChase.close + 22, lastChase.close - 0.5, lastChase.close + 20, 5 * 60_000, true, chaseBaseMs));
     const resChase = evaluateEmaStochasticProSignal({
       h1Candles: h1Bull,
       m15Candles: m15Bull,
@@ -983,16 +985,17 @@ async function main() {
     assert.equal(resChase.signal.action, 'WAIT');
 
     // d) Daily cap at 10 trades blocks new trade signals
+    const m5Daily = buildTrendSeries(210, 'UP', 5 * 60_000, 2600);
     const resDaily10 = evaluateEmaStochasticProSignal({
       h1Candles: h1Bull,
       m15Candles: m15Bull,
-      m5Candles: buildTrendSeries(210, 'UP', 5 * 60_000, 2600),
+      m5Candles: m5Daily,
       settings,
       levels: { ...createFreshDayLevels('2026-11-16'), totalTradesToday: 10 },
       phase: 'LONDON_SESSION',
       latestPrice: 2710,
       accountEquity: 1000,
-      nowMs: m15Bull[m15Bull.length - 1].openTimeMs + 5 * 60_000,
+      nowMs: m5Daily[m5Daily.length - 1].openTimeMs + 5 * 60_000,
     });
     assert.equal(resDaily10.signal.action, 'WAIT');
     assert.match(resDaily10.signal.blockReason ?? '', /Max daily trades/i);
@@ -1634,6 +1637,19 @@ async function main() {
       }),
       true
     );
+  });
+
+  await runTest('19. Legacy 1:1/1:2/1:3 defaults migrate to 2-TP 1:1.5/1:2.5 (tp3Rr=0) & strategy filters enforce profitable thresholds', async () => {
+    assert.equal(DEFAULT_EMA_PRO_CONFIG.tp1Rr, 1.5);
+    assert.equal(DEFAULT_EMA_PRO_CONFIG.tp2Rr, 2.5);
+    assert.equal(DEFAULT_EMA_PRO_CONFIG.tp3Rr, 0);
+    assert.equal(DEFAULT_EMA_PRO_CONFIG.moveSlToTp2OnTp2, false);
+
+    const migrated = mergeEmaProConfig({ tp1Rr: 1, tp2Rr: 2, tp3Rr: 3, moveSlToTp2OnTp2: true });
+    assert.equal(migrated.tp1Rr, 1.5);
+    assert.equal(migrated.tp2Rr, 2.5);
+    assert.equal(migrated.tp3Rr, 0);
+    assert.equal(migrated.moveSlToTp2OnTp2, false);
   });
 
   console.log(`\nALL ${passed} EMA STOCHASTIC PRO TEST SUITES PASSED.`);

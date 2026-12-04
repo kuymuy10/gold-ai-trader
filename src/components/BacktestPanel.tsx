@@ -266,7 +266,6 @@ export function BacktestPanel({
       'Stop_Loss',
       'TP1',
       'TP2',
-      'TP3',
       'Exit',
       'Outcome',
       'Result_R',
@@ -291,7 +290,6 @@ export function BacktestPanel({
           row.stop.toFixed(2),
           row.tp1.toFixed(2),
           row.tp2.toFixed(2),
-          row.tp3 !== undefined ? row.tp3.toFixed(2) : '',
           row.exit.toFixed(2),
           row.outcome,
           row.pnlR.toFixed(2),
@@ -332,7 +330,7 @@ export function BacktestPanel({
             </h2>
           </div>
           <p className="mt-1 text-xs text-slate-400">
-            H1/M15/M5 EMA 9·21·50·200 + Stochastic (14,3,3) + Non-Repainting SMC · Swing+ATR(14) SL · TP1 1:1 / TP2 1:2 / TP3 1:3 Trailing SL · Risk {settings.riskPercent}% · Max {settings.maxTradesPerDay}/day
+            H1+M15 Agreed EMA 9·21·50·200 + Strict Stochastic (14,3,3) + Non-Repainting SMC · ATR SL · TP1 1:1.5 (BE) / TP2 1:2.5 · Risk {settings.riskPercent}% · Max {settings.maxTradesPerDay}/day
           </p>
         </div>
 
@@ -622,7 +620,6 @@ export function BacktestPanel({
                     <th className="py-2.5 px-3 font-medium">SL</th>
                     <th className="py-2.5 px-3 font-medium">TP1</th>
                     <th className="py-2.5 px-3 font-medium">TP2</th>
-                    <th className="py-2.5 px-3 font-medium">TP3</th>
                     <th className="py-2.5 px-3 font-medium">Result</th>
                     <th className="py-2.5 px-3 font-medium">Reason</th>
                   </tr>
@@ -665,9 +662,6 @@ export function BacktestPanel({
                         <td className="py-2.5 px-3 text-red-300">${tr.stop.toFixed(2)}</td>
                         <td className="py-2.5 px-3 text-sky-300">${tr.tp1.toFixed(2)}</td>
                         <td className="py-2.5 px-3 text-emerald-300">${tr.tp2.toFixed(2)}</td>
-                        <td className="py-2.5 px-3 text-violet-300">
-                          {tr.tp3 !== undefined ? `$${tr.tp3.toFixed(2)}` : '—'}
-                        </td>
                         <td className="py-2.5 px-3 whitespace-nowrap">
                           {isBlocked ? (
                             <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-200 font-semibold">

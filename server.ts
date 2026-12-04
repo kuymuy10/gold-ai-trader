@@ -6276,7 +6276,7 @@ async function startServer() {
       tp1Hit: false,
       tp2Hit: false,
       breakevenMoved: false,
-      rrRatio: Number(body.rrRatio ?? 2.0),
+      rrRatio: Number(body.rrRatio ?? 2.5),
       lots,
       riskDollars: round2(toFiniteNumber(body.riskDollars) ?? Math.abs(entryPrice - stopPrice) * lots * manualSpec.contractSize),
       status: body.status || 'OPEN',

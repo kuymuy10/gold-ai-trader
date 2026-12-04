@@ -59,15 +59,15 @@ export const DEFAULT_EMA_PRO_CONFIG: EmaStochasticProConfig = {
   m1RefinementEnabled: false,
   aiConfidenceThreshold: 75,
   maxRiskPercent: 1.0,
-  maxSimultaneousPositions: 2,
+  maxSimultaneousPositions: 1,
   maxTradesPerSession: 5,
   minRewardRisk: 2.0,
-  tp1Rr: 1.0,
-  tp2Rr: 2.0,
-  tp3Rr: 3.0,
+  tp1Rr: 1.5,
+  tp2Rr: 2.5,
+  tp3Rr: 0,
   partialProfitEnabled: true,
   moveSlToTp1OnTp1: true,
-  moveSlToTp2OnTp2: true,
+  moveSlToTp2OnTp2: false,
   maxSpreadPips: 80, // Configurable dynamic ceiling in points
   spreadSensitivity: 'BALANCED',
   allowHighSpreadTrades: false,
@@ -84,7 +84,7 @@ export const DEFAULT_EMA_PRO_CONFIG: EmaStochasticProConfig = {
   allowSell: true,
   tradingMode: 'SIGNALS_ONLY',
   tradingRunState: 'RUNNING',
-  settingsVersion: 1,
+  settingsVersion: 2,
   telegramNotifyExecutions: true,
   telegramNotifyTpSl: true,
 };
@@ -105,6 +105,20 @@ export function mergeEmaProConfig(
     partial?.spreadSensitivity === 'AGGRESSIVE'
       ? partial.spreadSensitivity
       : DEFAULT_EMA_PRO_CONFIG.spreadSensitivity;
+
+  // Migrate legacy 1:1 / 1:2 / 1:3 defaults seamlessly to TP1 1:1.5 / TP2 1:2.5 (no TP3)
+  const isLegacyTpDefaults =
+    partial &&
+    Number(partial.tp1Rr) === 1 &&
+    Number(partial.tp2Rr) === 2 &&
+    (partial.tp3Rr === undefined || Number(partial.tp3Rr) === 3);
+
+  const rawTp1 = isLegacyTpDefaults
+    ? DEFAULT_EMA_PRO_CONFIG.tp1Rr
+    : finiteNum(partial?.tp1Rr, DEFAULT_EMA_PRO_CONFIG.tp1Rr);
+  const rawTp2 = isLegacyTpDefaults
+    ? DEFAULT_EMA_PRO_CONFIG.tp2Rr
+    : finiteNum(partial?.tp2Rr, DEFAULT_EMA_PRO_CONFIG.tp2Rr);
 
   return {
     ...DEFAULT_EMA_PRO_CONFIG,
@@ -128,9 +142,10 @@ export function mergeEmaProConfig(
     maxSimultaneousPositions: Math.max(1, Math.min(10, finiteNum(partial?.maxSimultaneousPositions, DEFAULT_EMA_PRO_CONFIG.maxSimultaneousPositions))),
     maxTradesPerSession: Math.max(1, Math.min(20, finiteNum(partial?.maxTradesPerSession, DEFAULT_EMA_PRO_CONFIG.maxTradesPerSession))),
     minRewardRisk: Math.max(1.0, Math.min(5.0, finiteNum(partial?.minRewardRisk, DEFAULT_EMA_PRO_CONFIG.minRewardRisk))),
-    tp1Rr: Math.max(0.5, Math.min(3.0, finiteNum(partial?.tp1Rr, DEFAULT_EMA_PRO_CONFIG.tp1Rr))),
-    tp2Rr: Math.max(1.0, Math.min(5.0, finiteNum(partial?.tp2Rr, DEFAULT_EMA_PRO_CONFIG.tp2Rr))),
-    tp3Rr: Math.max(1.5, Math.min(10.0, finiteNum(partial?.tp3Rr, DEFAULT_EMA_PRO_CONFIG.tp3Rr))),
+    tp1Rr: Math.max(0.5, Math.min(3.0, rawTp1)),
+    tp2Rr: Math.max(1.0, Math.min(5.0, rawTp2)),
+    tp3Rr: 0,
+    moveSlToTp2OnTp2: false,
     maxSpreadPips: Math.max(15, Math.min(500, finiteNum(partial?.maxSpreadPips, DEFAULT_EMA_PRO_CONFIG.maxSpreadPips))),
     spreadSensitivity: sens,
     allowHighSpreadTrades: Boolean(partial?.allowHighSpreadTrades ?? DEFAULT_EMA_PRO_CONFIG.allowHighSpreadTrades),
@@ -241,6 +256,8 @@ export interface StochasticResult {
   cross: 'BULLISH_CROSS' | 'BEARISH_CROSS' | 'NONE';
   recentBullCross: boolean;
   recentBearCross: boolean;
+  recentMinK?: number | null;
+  recentMaxK?: number | null;
   zone: 'OVERSOLD' | 'OVERBOUGHT' | 'NEUTRAL';
 }
 
@@ -268,6 +285,8 @@ export function calculateStochastic(
       cross: 'NONE',
       recentBullCross: false,
       recentBearCross: false,
+      recentMinK: null,
+      recentMaxK: null,
       zone: 'NEUTRAL',
     };
   }
@@ -373,6 +392,14 @@ export function calculateStochastic(
     else if (k >= overbought) zone = 'OVERBOUGHT';
   }
 
+  const recentKSlice: number[] = [];
+  for (let idx = Math.max(0, n - 5); idx < n; idx += 1) {
+    const kv = kSeries[idx];
+    if (kv !== null) recentKSlice.push(kv);
+  }
+  const recentMinK = recentKSlice.length > 0 ? Math.min(...recentKSlice) : null;
+  const recentMaxK = recentKSlice.length > 0 ? Math.max(...recentKSlice) : null;
+
   return {
     kSeries,
     dSeries,
@@ -384,6 +411,8 @@ export function calculateStochastic(
     cross,
     recentBullCross,
     recentBearCross,
+    recentMinK,
+    recentMaxK,
     zone,
   };
 }
@@ -1032,50 +1061,110 @@ export function evaluateEmaStochasticProSignal(params: {
   const prevM5 = closedM5.length > 1 ? closedM5[closedM5.length - 2] : null;
 
   let pullbackToEma: 'EMA_9' | 'EMA_21' | 'NONE' = 'NONE';
+  let bullPullbackOk = false;
+  let bearPullbackOk = false;
   let confirmationCandle: 'BULLISH_CLOSE' | 'BEARISH_CLOSE' | 'NONE' = 'NONE';
   let strongCandleBody = false;
   if (lastM5 && m5.ema9 !== null && m5.ema21 !== null) {
-    const tol = Math.max(0.6, (m5.atr ?? 1.5) * 0.45);
+    const tol5 = Math.max(0.6, (m5.atr ?? 1.5) * 0.5);
+    const tol15 = Math.max(0.8, (m15.atr ?? m5.atr ?? 2.0) * 0.8);
     const barRange = Math.max(0.05, lastM5.high - lastM5.low);
     const body = Math.abs(lastM5.close - lastM5.open);
     const lowerWick = Math.min(lastM5.open, lastM5.close) - lastM5.low;
     const upperWick = lastM5.high - Math.max(lastM5.open, lastM5.close);
 
-    const barBullishBody = lastM5.close > lastM5.open && body >= barRange * 0.25;
+    const barBullishBody = lastM5.close > lastM5.open && body >= barRange * 0.35;
     const barBullishRejection =
       lowerWick >= barRange * 0.45 && lastM5.close >= lastM5.low + barRange * 0.55;
-    const barBearishBody = lastM5.close < lastM5.open && body >= barRange * 0.25;
+    const barBearishBody = lastM5.close < lastM5.open && body >= barRange * 0.35;
     const barBearishRejection =
       upperWick >= barRange * 0.45 && lastM5.close <= lastM5.high - barRange * 0.55;
 
     if (barBullishBody || barBullishRejection) confirmationCandle = 'BULLISH_CLOSE';
     else if (barBearishBody || barBearishRejection) confirmationCandle = 'BEARISH_CLOSE';
-    strongCandleBody = body >= barRange * 0.4 || barBullishRejection || barBearishRejection;
+    strongCandleBody = body >= barRange * 0.35 || barBullishRejection || barBearishRejection;
 
-    const touchedEma9 = lastM5.low <= m5.ema9 + tol && lastM5.high >= m5.ema9 - tol;
-    const touchedEma21 = lastM5.low <= m5.ema21 + tol && lastM5.high >= m5.ema21 - tol;
-    const prevTouched9 = prevM5 ? prevM5.low <= m5.ema9 + tol && prevM5.high >= m5.ema9 - tol : false;
-    const prevTouched21 = prevM5 ? prevM5.low <= m5.ema21 + tol && prevM5.high >= m5.ema21 - tol : false;
+    const m5Touch21Bull =
+      Math.abs(lastM5.low - m5.ema21) <= tol5 ||
+      (prevM5 ? Math.abs(prevM5.low - m5.ema21) <= tol5 : false);
+    const m5Touch21Bear =
+      Math.abs(lastM5.high - m5.ema21) <= tol5 ||
+      (prevM5 ? Math.abs(prevM5.high - m5.ema21) <= tol5 : false);
+    const m15Touch21Bull =
+      m15.ema21 !== null && Math.abs(lastM5.low - m15.ema21) <= tol15;
+    const m15Touch21Bear =
+      m15.ema21 !== null && Math.abs(lastM5.high - m15.ema21) <= tol15;
+    const touchedEma9 =
+      lastM5.low <= m5.ema9 + tol5 * 0.8 && lastM5.high >= m5.ema9 - tol5 * 0.8;
 
-    if (touchedEma21 || prevTouched21) pullbackToEma = 'EMA_21';
-    else if (touchedEma9 || prevTouched9) pullbackToEma = 'EMA_9';
+    bullPullbackOk = m15Touch21Bull || m5Touch21Bull;
+    bearPullbackOk = m15Touch21Bear || m5Touch21Bear;
+
+    if (bullPullbackOk || bearPullbackOk) pullbackToEma = 'EMA_21';
+    else if (touchedEma9) pullbackToEma = 'EMA_9';
   }
 
+  // Strict H1 + M15 Trend Agreement Filter (must agree; skip when conflicting)
+  const h1BullAgreed =
+    h1.ema21 !== null &&
+    h1.ema50 !== null &&
+    h1.ema200 !== null &&
+    h1.lastClose !== null &&
+    h1.ema21 > h1.ema50 &&
+    h1.ema50 > h1.ema200 &&
+    h1.lastClose > h1.ema21 &&
+    !h1.isCompressedOrChoppy;
+
+  const h1BearAgreed =
+    h1.ema21 !== null &&
+    h1.ema50 !== null &&
+    h1.ema200 !== null &&
+    h1.lastClose !== null &&
+    h1.ema21 < h1.ema50 &&
+    h1.ema50 < h1.ema200 &&
+    h1.lastClose < h1.ema21 &&
+    !h1.isCompressedOrChoppy;
+
+  const m15BullAgreed =
+    m15.ema9 !== null &&
+    m15.ema21 !== null &&
+    m15.ema50 !== null &&
+    m15.ema200 !== null &&
+    m15.lastClose !== null &&
+    m15.ema9 > m15.ema21 &&
+    m15.ema21 > m15.ema50 &&
+    m15.ema50 > m15.ema200 &&
+    m15.lastClose > m15.ema21 &&
+    !m15.isCompressedOrChoppy;
+
+  const m15BearAgreed =
+    m15.ema9 !== null &&
+    m15.ema21 !== null &&
+    m15.ema50 !== null &&
+    m15.ema200 !== null &&
+    m15.lastClose !== null &&
+    m15.ema9 < m15.ema21 &&
+    m15.ema21 < m15.ema50 &&
+    m15.ema50 < m15.ema200 &&
+    m15.lastClose < m15.ema21 &&
+    !m15.isCompressedOrChoppy;
+
   const overallTrend: EmaStochasticProSnapshot['overallTrend'] =
-    h1.ema50 !== null && h1.ema200 !== null && h1.ema50 > h1.ema200 && m15.ema9 !== null && m15.ema21 !== null && m15.ema9 > m15.ema21
+    h1BullAgreed && m15BullAgreed
       ? 'BULLISH'
-      : h1.ema50 !== null && h1.ema200 !== null && h1.ema50 < h1.ema200 && m15.ema9 !== null && m15.ema21 !== null && m15.ema9 < m15.ema21
+      : h1BearAgreed && m15BearAgreed
         ? 'BEARISH'
         : 'SIDEWAYS';
 
   const atrPips = m5.atr !== null ? Math.round(m5.atr * 10) : m15.atr !== null ? Math.round(m15.atr * 10) : null;
+  const maxSafeAtr = Math.max(8.0, (lastM5?.close ?? 2600) * 0.0025);
 
   let marketCondition: EmaStochasticProSnapshot['marketCondition'] = 'TRENDING';
   if (m5.barsCount < 35 || m15.barsCount < 30 || m5.atr === null) {
     marketCondition = 'LOW_DATA';
-  } else if (m5.atr > 9.5) {
+  } else if (m5.atr > maxSafeAtr) {
     marketCondition = 'HIGH_VOLATILITY';
-  } else if (m5.isCompressedOrChoppy || (overallTrend === 'SIDEWAYS' && !smc.lastChoch && !m15Smc.lastChoch)) {
+  } else if (m5.isCompressedOrChoppy || overallTrend === 'SIDEWAYS') {
     marketCondition = 'CHOPPY_SIDEWAYS';
   }
 
@@ -1084,7 +1173,10 @@ export function evaluateEmaStochasticProSignal(params: {
     enabledNewsCount > 0 ? 'CALENDAR_CONFIGURED' : 'NEWS_DATA_UNAVAILABLE';
   const newsStatus = evaluateUsdNewsClearance(clock.minutes, settings);
 
-  // All-session trading: tag current market session accurately while never blocking weekday open hours
+  // Liquid London/NY/Pre-London session window (08:00–22:00 CAT), avoiding midnight rollover chop & Fri close
+  const isFridayCutoff = clock.dayOfWeek === 5 && clock.minutes >= 1200;
+  const sessionLiquidOk = clock.minutes >= 480 && clock.minutes <= 1320 && !isFridayCutoff;
+
   const strategyWindow: TradingSessionTag =
     phase === 'ASIAN_SESSION' ||
     phase === 'LONDON_SESSION' ||
@@ -1118,6 +1210,8 @@ export function evaluateEmaStochasticProSignal(params: {
     h1.ema200 !== null &&
     m15.ema9 !== null &&
     m15.ema21 !== null &&
+    m15.ema50 !== null &&
+    m15.ema200 !== null &&
     m5.ema9 !== null &&
     m5.ema21 !== null &&
     m5.atr !== null &&
@@ -1129,10 +1223,11 @@ export function evaluateEmaStochasticProSignal(params: {
     m5.atr !== null &&
     lastM5 !== null;
 
-  const volatilityOk = m5.atr !== null && m5.atr >= 0.4 && m5.atr <= 9.5;
+  const volatilityOk = m5.atr !== null && m5.atr >= 0.3 && m5.atr <= maxSafeAtr;
   const riskHealthy =
     feedConnected &&
     !isWeekend &&
+    sessionLiquidOk &&
     cfg.tradingRunState === 'RUNNING' &&
     newsStatus.clear &&
     !dailyLossLimitHit &&
@@ -1143,63 +1238,71 @@ export function evaluateEmaStochasticProSignal(params: {
     typeof accountEquity === 'number' &&
     accountEquity > 0;
 
+  // Strict Stochastic Oversold (<=20) / Overbought (>=80) Filter — skip 20-50 mid-band choppy zone
   const stochCrossK = m5Stoch.crossK ?? m5Stoch.k ?? 50;
   const bullStochCrossOk =
     m5Stoch.k !== null &&
     m5Stoch.d !== null &&
     m5Stoch.recentBullCross &&
     m5Stoch.k > m5Stoch.d &&
-    stochCrossK <= Math.min(72, cfg.stochOverbought - 8);
+    (m5Stoch.recentMinK ?? 100) <= cfg.stochOversold &&
+    m5Stoch.k < cfg.stochMidpoint;
+
   const bearStochCrossOk =
     m5Stoch.k !== null &&
     m5Stoch.d !== null &&
     m5Stoch.recentBearCross &&
     m5Stoch.k < m5Stoch.d &&
-    stochCrossK >= Math.max(28, cfg.stochOversold + 8);
+    (m5Stoch.recentMaxK ?? 0) >= cfg.stochOverbought &&
+    m5Stoch.k > cfg.stochMidpoint;
 
   const stochNote = m5Stoch.recentBullCross
-    ? stochCrossK < cfg.stochOversold
-      ? `Bull cross in Oversold (<${cfg.stochOversold}) @ ${stochCrossK.toFixed(1)}`
-      : stochCrossK <= cfg.stochMidpoint
-        ? `Bull cross in Preferred 20-50 band @ ${stochCrossK.toFixed(1)}`
-        : bullStochCrossOk
-          ? `Trend-aligned bull cross near Midpoint @ ${stochCrossK.toFixed(1)}`
-          : `Extended bull cross (${stochCrossK.toFixed(1)})`
+    ? bullStochCrossOk
+      ? `Oversold bull cross (minK ${(m5Stoch.recentMinK ?? stochCrossK).toFixed(1)} <= ${cfg.stochOversold}, K ${m5Stoch.k?.toFixed(1)})`
+      : `Skipped choppy/mid-band bull cross (minK ${(m5Stoch.recentMinK ?? stochCrossK).toFixed(1)}, K ${m5Stoch.k?.toFixed(1)})`
     : m5Stoch.recentBearCross
-      ? stochCrossK > cfg.stochOverbought
-        ? `Bear cross in Overbought (>${cfg.stochOverbought}) @ ${stochCrossK.toFixed(1)}`
-        : stochCrossK >= cfg.stochMidpoint
-          ? `Bear cross in Preferred 50-80 band @ ${stochCrossK.toFixed(1)}`
-          : bearStochCrossOk
-            ? `Trend-aligned bear cross near Midpoint @ ${stochCrossK.toFixed(1)}`
-            : `Extended bear cross (${stochCrossK.toFixed(1)})`
-      : `K ${m5Stoch.k ?? '—'} / D ${m5Stoch.d ?? '—'} (${m5Stoch.zone})`;
+      ? bearStochCrossOk
+        ? `Overbought bear cross (maxK ${(m5Stoch.recentMaxK ?? stochCrossK).toFixed(1)} >= ${cfg.stochOverbought}, K ${m5Stoch.k?.toFixed(1)})`
+        : `Skipped choppy/mid-band bear cross (maxK ${(m5Stoch.recentMaxK ?? stochCrossK).toFixed(1)}, K ${m5Stoch.k?.toFixed(1)})`
+      : `K ${m5Stoch.k ?? '—'} / D ${m5Stoch.d ?? '—'} (${m5Stoch.zone} — awaiting <=${cfg.stochOversold} or >=${cfg.stochOverbought})`;
 
   const m1BuyOk = !cfg.m1RefinementEnabled || m1.barsCount < 30 || m1.emaBias !== 'BEARISH';
   const m1SellOk = !cfg.m1RefinementEnabled || m1.barsCount < 30 || m1.emaBias !== 'BULLISH';
 
-  const maxChaseFromEma = Math.max((m5.atr ?? 1.5) * 2.2, cfg.maxEntryDeviationPips * 0.15);
+  const maxChaseFromEma = Math.max((m5.atr ?? 1.5) * 2.5, cfg.maxEntryDeviationPips * 0.25);
   const notChasingBuy =
     !lastM5 || m5.ema21 === null ? false : lastM5.close - m5.ema21 <= maxChaseFromEma;
   const notChasingSell =
     !lastM5 || m5.ema21 === null ? false : m5.ema21 - lastM5.close <= maxChaseFromEma;
 
-  // --- SETUP A: BULLISH TREND CONTINUATION BUY ---
-  const contBuy_H1 = h1.ema50 !== null && h1.ema200 !== null && h1.ema50 > h1.ema200 && !h1.isCompressedOrChoppy;
-  const contBuy_M15 =
-    m15.ema9 !== null &&
-    m15.ema21 !== null &&
-    m15.ema9 > m15.ema21 &&
-    !m15.isCompressedOrChoppy &&
-    (m15Smc.trendStructure === 'BULLISH' ||
-      m15.emaBias === 'BULLISH' ||
-      m15Smc.lastBos?.type === 'BOS_BULL' ||
-      m15Smc.lastChoch?.type === 'CHOCH_BULL');
-  const contBuy_M5Ema = m5.ema9 !== null && m5.ema21 !== null && m5.ema9 > m5.ema21 && !m5.isCompressedOrChoppy;
-  const contBuy_Pullback = pullbackToEma !== 'NONE';
+  // SMC Dealing-Range Guard: avoid buying deep premium (>68%) or selling deep discount (<32%)
+  let smcZoneBuyOk = true;
+  let smcZoneSellOk = true;
+  if (
+    lastM5 &&
+    m15Smc.dealingRangeHigh !== null &&
+    m15Smc.dealingRangeLow !== null &&
+    m15Smc.dealingRangeHigh > m15Smc.dealingRangeLow
+  ) {
+    const span = m15Smc.dealingRangeHigh - m15Smc.dealingRangeLow;
+    const rangePos = (lastM5.close - m15Smc.dealingRangeLow) / span;
+    smcZoneBuyOk = rangePos <= 0.68;
+    smcZoneSellOk = rangePos >= 0.32;
+  }
+
+  const m5MacroBullOk =
+    m5.ema50 === null || m5.ema200 === null ? true : m5.ema50 > m5.ema200;
+  const m5MacroBearOk =
+    m5.ema50 === null || m5.ema200 === null ? true : m5.ema50 < m5.ema200;
+
+  // --- SETUP A: BULLISH TREND CONTINUATION BUY (Strict H1 + M15 Agreement + Oversold Stoch + M15 SMC) ---
+  const contBuy_H1 = h1BullAgreed;
+  const contBuy_M15 = m15BullAgreed && m15Smc.bullishSetupPresent;
+  const contBuy_M5Ema = m5.ema9 !== null && m5.ema21 !== null && m5MacroBullOk;
+  const contBuy_Pullback = bullPullbackOk;
   const contBuy_Stoch = bullStochCrossOk;
   const contBuy_Candle = confirmationCandle === 'BULLISH_CLOSE' && m1BuyOk;
-  const contBuy_Smc = smc.bullishSetupPresent || m15Smc.bullishSetupPresent;
+  const contBuy_Smc = m15Smc.bullishSetupPresent && smcZoneBuyOk;
   const contBuy_Filter = volatilityOk && notChasingBuy;
 
   const isContBuyPattern =
@@ -1215,22 +1318,14 @@ export function evaluateEmaStochasticProSignal(params: {
     riskHealthy &&
     cfg.allowBuy;
 
-  // --- SETUP B: BEARISH TREND CONTINUATION SELL ---
-  const contSell_H1 = h1.ema50 !== null && h1.ema200 !== null && h1.ema50 < h1.ema200 && !h1.isCompressedOrChoppy;
-  const contSell_M15 =
-    m15.ema9 !== null &&
-    m15.ema21 !== null &&
-    m15.ema9 < m15.ema21 &&
-    !m15.isCompressedOrChoppy &&
-    (m15Smc.trendStructure === 'BEARISH' ||
-      m15.emaBias === 'BEARISH' ||
-      m15Smc.lastBos?.type === 'BOS_BEAR' ||
-      m15Smc.lastChoch?.type === 'CHOCH_BEAR');
-  const contSell_M5Ema = m5.ema9 !== null && m5.ema21 !== null && m5.ema9 < m5.ema21 && !m5.isCompressedOrChoppy;
-  const contSell_Pullback = pullbackToEma !== 'NONE';
+  // --- SETUP B: BEARISH TREND CONTINUATION SELL (Strict H1 + M15 Agreement + Overbought Stoch + M15 SMC) ---
+  const contSell_H1 = h1BearAgreed;
+  const contSell_M15 = m15BearAgreed && m15Smc.bearishSetupPresent;
+  const contSell_M5Ema = m5.ema9 !== null && m5.ema21 !== null && m5MacroBearOk;
+  const contSell_Pullback = bearPullbackOk;
   const contSell_Stoch = bearStochCrossOk;
   const contSell_Candle = confirmationCandle === 'BEARISH_CLOSE' && m1SellOk;
-  const contSell_Smc = smc.bearishSetupPresent || m15Smc.bearishSetupPresent;
+  const contSell_Smc = m15Smc.bearishSetupPresent && smcZoneSellOk;
   const contSell_Filter = volatilityOk && notChasingSell;
 
   const isContSellPattern =
@@ -1246,79 +1341,8 @@ export function evaluateEmaStochasticProSignal(params: {
     riskHealthy &&
     cfg.allowSell;
 
-  // --- SETUP C: BULLISH REVERSAL BUY (Independent of H1 EMA50 > EMA200) ---
-  const bullSweepObj =
-    smc.lastSweep?.direction === 'BULLISH'
-      ? smc.lastSweep
-      : m15Smc.lastSweep?.direction === 'BULLISH'
-        ? m15Smc.lastSweep
-        : null;
-  const revBuy_Sweep = Boolean(
-    bullSweepObj && lastM5 && lastM5.close > bullSweepObj.sweptLevel
-  );
-  const revBuy_Choch =
-    smc.lastChoch?.type === 'CHOCH_BULL' || m15Smc.lastChoch?.type === 'CHOCH_BULL';
-  const revBuy_ObOrFvg = Boolean(
-    lastM5 &&
-      (smc.activeBullishObs.some((ob) => lastM5.low <= ob.high + 2.5 && lastM5.close >= ob.low - 1.5) ||
-        smc.activeBullishFvgs.some((f) => lastM5.low <= f.top + 2.5 && lastM5.close >= f.bottom - 1.5) ||
-        m15Smc.activeBullishObs.some((ob) => lastM5.low <= ob.high + 3.0 && lastM5.close >= ob.low - 2.0) ||
-        m15Smc.activeBullishFvgs.some((f) => lastM5.low <= f.top + 3.0 && lastM5.close >= f.bottom - 2.0))
-  );
-  const revBuy_Stoch = bullStochCrossOk && stochCrossK <= 65;
-  const revBuy_Candle = confirmationCandle === 'BULLISH_CLOSE' && m1BuyOk;
-  const revBuy_NotLate =
-    !lastM5 || !bullSweepObj
-      ? false
-      : lastM5.close - bullSweepObj.sweepExtreme <= Math.max((m5.atr ?? 1.5) * 4.5, 6.5);
-  const revBuy_Filter = volatilityOk && revBuy_NotLate;
-
-  const isRevBuyPattern =
-    hasReversalData &&
-    revBuy_Sweep &&
-    revBuy_Choch &&
-    revBuy_Stoch &&
-    revBuy_Candle &&
-    revBuy_Filter &&
-    riskHealthy &&
-    cfg.allowBuy;
-
-  // --- SETUP D: BEARISH REVERSAL SELL (Independent of H1 EMA50 < EMA200) ---
-  const bearSweepObj =
-    smc.lastSweep?.direction === 'BEARISH'
-      ? smc.lastSweep
-      : m15Smc.lastSweep?.direction === 'BEARISH'
-        ? m15Smc.lastSweep
-        : null;
-  const revSell_Sweep = Boolean(
-    bearSweepObj && lastM5 && lastM5.close < bearSweepObj.sweptLevel
-  );
-  const revSell_Choch =
-    smc.lastChoch?.type === 'CHOCH_BEAR' || m15Smc.lastChoch?.type === 'CHOCH_BEAR';
-  const revSell_ObOrFvg = Boolean(
-    lastM5 &&
-      (smc.activeBearishObs.some((ob) => lastM5.high >= ob.low - 2.5 && lastM5.close <= ob.high + 1.5) ||
-        smc.activeBearishFvgs.some((f) => lastM5.high >= f.bottom - 2.5 && lastM5.close <= f.top + 1.5) ||
-        m15Smc.activeBearishObs.some((ob) => lastM5.high >= ob.low - 3.0 && lastM5.close <= ob.high + 2.0) ||
-        m15Smc.activeBearishFvgs.some((f) => lastM5.high >= f.bottom - 3.0 && lastM5.close <= f.top + 2.0))
-  );
-  const revSell_Stoch = bearStochCrossOk && stochCrossK >= 35;
-  const revSell_Candle = confirmationCandle === 'BEARISH_CLOSE' && m1SellOk;
-  const revSell_NotLate =
-    !lastM5 || !bearSweepObj
-      ? false
-      : bearSweepObj.sweepExtreme - lastM5.close <= Math.max((m5.atr ?? 1.5) * 4.5, 6.5);
-  const revSell_Filter = volatilityOk && revSell_NotLate;
-
-  const isRevSellPattern =
-    hasReversalData &&
-    revSell_Sweep &&
-    revSell_Choch &&
-    revSell_Stoch &&
-    revSell_Candle &&
-    revSell_Filter &&
-    riskHealthy &&
-    cfg.allowSell;
+  // Counter-trend reversals that conflict with H1 + M15 agreement are disabled to prevent trend-conflict losses.
+  const h1M15Conflict = !(h1BullAgreed && m15BullAgreed) && !(h1BearAgreed && m15BearAgreed);
 
   let candidateAction: SignalAction = 'WAIT';
   let activeSetupType: SetupType | null = null;
@@ -1328,42 +1352,24 @@ export function evaluateEmaStochasticProSignal(params: {
   } else if (isContSellPattern) {
     candidateAction = 'SELL';
     activeSetupType = 'CONTINUATION_SELL';
-  } else if (isRevBuyPattern) {
-    candidateAction = 'BUY';
-    activeSetupType = 'REVERSAL_BUY';
-  } else if (isRevSellPattern) {
-    candidateAction = 'SELL';
-    activeSetupType = 'REVERSAL_SELL';
   }
 
-  // Deterministic confirmation score (0..100) for ELEVATED/HIGH dynamic spread checks
+  // Deterministic confirmation score (0..100)
   let confirmationScore = 0;
   if (activeSetupType === 'CONTINUATION_BUY') {
-    confirmationScore += contBuy_H1 ? (h1.ema50Slope === 'RISING' ? 25 : 18) : 0;
-    confirmationScore += contBuy_M15 ? 20 : 0;
-    confirmationScore += contBuy_M5Ema && contBuy_Pullback ? 15 : 0;
-    confirmationScore += stochCrossK <= cfg.stochMidpoint ? 15 : 10;
-    confirmationScore += smc.bullishSetupPresent && m15Smc.bullishSetupPresent ? 15 : contBuy_Smc ? 10 : 0;
-    confirmationScore += strongCandleBody ? 10 : 6;
+    confirmationScore += contBuy_H1 ? (h1.ema50Slope === 'RISING' ? 25 : 20) : 0;
+    confirmationScore += contBuy_M15 ? 25 : 0;
+    confirmationScore += contBuy_Pullback ? 15 : 0;
+    confirmationScore += (m5Stoch.recentMinK ?? 100) <= cfg.stochOversold ? 15 : 0;
+    confirmationScore += m15Smc.bullishSetupPresent ? 10 : 0;
+    confirmationScore += strongCandleBody ? 10 : 5;
   } else if (activeSetupType === 'CONTINUATION_SELL') {
-    confirmationScore += contSell_H1 ? (h1.ema50Slope === 'FALLING' ? 25 : 18) : 0;
-    confirmationScore += contSell_M15 ? 20 : 0;
-    confirmationScore += contSell_M5Ema && contSell_Pullback ? 15 : 0;
-    confirmationScore += stochCrossK >= cfg.stochMidpoint ? 15 : 10;
-    confirmationScore += smc.bearishSetupPresent && m15Smc.bearishSetupPresent ? 15 : contSell_Smc ? 10 : 0;
-    confirmationScore += strongCandleBody ? 10 : 6;
-  } else if (activeSetupType === 'REVERSAL_BUY') {
-    confirmationScore += revBuy_Sweep ? 25 : 0;
-    confirmationScore += revBuy_Choch ? 25 : 0;
-    confirmationScore += revBuy_ObOrFvg ? 20 : 8;
-    confirmationScore += stochCrossK <= cfg.stochMidpoint ? 15 : 9;
-    confirmationScore += strongCandleBody ? 15 : 10;
-  } else if (activeSetupType === 'REVERSAL_SELL') {
-    confirmationScore += revSell_Sweep ? 25 : 0;
-    confirmationScore += revSell_Choch ? 25 : 0;
-    confirmationScore += revSell_ObOrFvg ? 20 : 8;
-    confirmationScore += stochCrossK >= cfg.stochMidpoint ? 15 : 9;
-    confirmationScore += strongCandleBody ? 15 : 10;
+    confirmationScore += contSell_H1 ? (h1.ema50Slope === 'FALLING' ? 25 : 20) : 0;
+    confirmationScore += contSell_M15 ? 25 : 0;
+    confirmationScore += contSell_Pullback ? 15 : 0;
+    confirmationScore += (m5Stoch.recentMaxK ?? 0) >= cfg.stochOverbought ? 15 : 0;
+    confirmationScore += m15Smc.bearishSetupPresent ? 10 : 0;
+    confirmationScore += strongCandleBody ? 10 : 5;
   }
 
   // Resolve unified single price (no Bid/Ask split)
@@ -1389,61 +1395,26 @@ export function evaluateEmaStochasticProSignal(params: {
   let stop: number | null = null;
   let tp1: number | null = null;
   let tp2: number | null = null;
-  let tp3: number | null = null;
+  const tp3: number | null = null; // TP3 removed — 2-target model only (TP1 1:1.5, TP2 1:2.5)
   let lots = 0;
   let riskDollars = 0;
   let riskReason: string | null = null;
 
   if (candidateAction !== 'WAIT' && lastM5 && m5.atr !== null) {
     entry = roundToDigits(resolvedSinglePrice ?? lastM5.close, symbolSpec.digits);
-    const atrBuffer = roundToDigits(m5.atr * cfg.atrSlMultiplier, symbolSpec.digits);
+    const atr15Ref = m15.atr ?? m5.atr * 1.6;
+    const rawSlDist = Math.max(atr15Ref * 1.6, m5.atr * 2.0, 0.8);
+    const maxStopDist = Math.max(15, entry * 0.01);
+    const slDist = roundToDigits(Math.min(rawSlDist, maxStopDist), symbolSpec.digits);
 
     if (candidateAction === 'BUY') {
-      const relevantSwing = smc.swingLows
-        .slice()
-        .reverse()
-        .find((s) => s.price < entry!);
-      const sweepAnchor =
-        activeSetupType === 'REVERSAL_BUY' && bullSweepObj
-          ? bullSweepObj.sweepExtreme
-          : lastM5.low;
-      const baseInvalidation = relevantSwing
-        ? Math.min(relevantSwing.price, sweepAnchor, lastM5.low)
-        : Math.min(sweepAnchor, lastM5.low);
-      const rawSl = roundToDigits(baseInvalidation - atrBuffer * 0.5, symbolSpec.digits);
-      const minStop = roundToDigits(entry - Math.max(0.8, atrBuffer), symbolSpec.digits);
-      const maxStopDist = Math.max(2.0, (settings.maxSlPips || 25) * 0.1 * 2.5);
-      stop = roundToDigits(Math.min(minStop, rawSl), symbolSpec.digits);
-      if (entry - stop > maxStopDist) {
-        stop = roundToDigits(entry - maxStopDist, symbolSpec.digits);
-      }
-      const slDist = roundToDigits(entry - stop, symbolSpec.digits);
+      stop = roundToDigits(entry - slDist, symbolSpec.digits);
       tp1 = roundToDigits(entry + slDist * cfg.tp1Rr, symbolSpec.digits);
       tp2 = roundToDigits(entry + slDist * cfg.tp2Rr, symbolSpec.digits);
-      tp3 = roundToDigits(entry + slDist * cfg.tp3Rr, symbolSpec.digits);
     } else {
-      const relevantSwing = smc.swingHighs
-        .slice()
-        .reverse()
-        .find((s) => s.price > entry!);
-      const sweepAnchor =
-        activeSetupType === 'REVERSAL_SELL' && bearSweepObj
-          ? bearSweepObj.sweepExtreme
-          : lastM5.high;
-      const baseInvalidation = relevantSwing
-        ? Math.max(relevantSwing.price, sweepAnchor, lastM5.high)
-        : Math.max(sweepAnchor, lastM5.high);
-      const rawSl = roundToDigits(baseInvalidation + atrBuffer * 0.5, symbolSpec.digits);
-      const minStop = roundToDigits(entry + Math.max(0.8, atrBuffer), symbolSpec.digits);
-      const maxStopDist = Math.max(2.0, (settings.maxSlPips || 25) * 0.1 * 2.5);
-      stop = roundToDigits(Math.max(minStop, rawSl), symbolSpec.digits);
-      if (stop - entry > maxStopDist) {
-        stop = roundToDigits(entry + maxStopDist, symbolSpec.digits);
-      }
-      const slDist = roundToDigits(stop - entry, symbolSpec.digits);
+      stop = roundToDigits(entry + slDist, symbolSpec.digits);
       tp1 = roundToDigits(entry - slDist * cfg.tp1Rr, symbolSpec.digits);
       tp2 = roundToDigits(entry - slDist * cfg.tp2Rr, symbolSpec.digits);
-      tp3 = roundToDigits(entry - slDist * cfg.tp3Rr, symbolSpec.digits);
     }
 
     const tickSizeForSizing = symbolSpec.tickSize > 0 ? symbolSpec.tickSize : 0.01;
@@ -1499,6 +1470,7 @@ export function evaluateEmaStochasticProSignal(params: {
   let blockReason: string | null = null;
   if (!feedConnected) blockReason = 'Master TickerAll feed offline';
   else if (isWeekend) blockReason = 'Market closed (Weekend)';
+  else if (!sessionLiquidOk) blockReason = isFridayCutoff ? 'Friday market close protection (>= 20:00 CAT)' : 'Outside active 08:00–22:00 CAT trading session';
   else if (cfg.tradingRunState !== 'RUNNING') blockReason = `Trading state: ${cfg.tradingRunState}`;
   else if (!hasReversalData) blockReason = `Waiting for closed M15/M5 history (M15:${m15.barsCount}, M5:${m5.barsCount})`;
   else if (dailyLossLimitHit) blockReason = `Daily loss guard hit (${dailyPnlPct.toFixed(2)}% <= -${settings.dailyGuardPct}%)`;
@@ -1507,130 +1479,71 @@ export function evaluateEmaStochasticProSignal(params: {
   else if (sessionTradeCapHit) blockReason = `Max session trades reached (${sessionTrades}/${cfg.maxTradesPerSession})`;
   else if (maxPosHit) blockReason = `Max simultaneous positions reached (${openPositionsCount}/${cfg.maxSimultaneousPositions})`;
   else if (!newsStatus.clear) blockReason = `USD News blackout: ${newsStatus.blockingEvent?.title ?? 'High impact news'}`;
-  else if (!volatilityOk) blockReason = `Abnormal ATR volatility ($${m5.atr ?? '—'}) outside safe range ($0.40–$9.50)`;
+  else if (!volatilityOk) blockReason = `Abnormal ATR volatility ($${m5.atr ?? '—'}) outside safe range ($0.30–$${maxSafeAtr.toFixed(2)})`;
+  else if (h1M15Conflict) blockReason = 'H1 & M15 trend conflict — skipping until H1 and M15 agree';
   else if (riskReason) blockReason = riskReason;
-
-  // Build dynamic checklist reflecting active setup or strongest candidate direction
-  const isReversalFocus =
-    activeSetupType === 'REVERSAL_BUY' ||
-    activeSetupType === 'REVERSAL_SELL' ||
-    (candidateAction === 'WAIT' &&
-      ((revBuy_Sweep && revBuy_Choch) || (revSell_Sweep && revSell_Choch)));
 
   const displayBull =
     candidateAction === 'BUY' ||
     (candidateAction === 'WAIT' &&
-      (isReversalFocus
-        ? revBuy_Sweep || revBuy_Choch || smc.lastChoch?.type === 'CHOCH_BULL'
-        : h1.emaBias === 'BULLISH' || (h1.emaBias !== 'BEARISH' && smc.trendStructure !== 'BEARISH')));
+      (h1BullAgreed || m15BullAgreed || (h1.emaBias === 'BULLISH' && m15.emaBias !== 'BEARISH')));
 
-  const filterDetailText = 'Single-price TickerAPI execution active';
+  const filterDetailText = 'Single-price TickerAPI execution · 2 Targets (1:1.5 / 1:2.5)';
 
-  const conditions: StrategyConditionItem[] = isReversalFocus
-    ? [
-        {
-          label: '1. Liquidity Sweep + Rejection Close',
-          passed: displayBull ? revBuy_Sweep : revSell_Sweep,
-          detail: displayBull
-            ? bullSweepObj
-              ? `${bullSweepObj.label} (closed $${bullSweepObj.closePrice.toFixed(2)})`
-              : 'Waiting for swing low sweep & rejection close'
-            : bearSweepObj
-              ? `${bearSweepObj.label} (closed $${bearSweepObj.closePrice.toFixed(2)})`
-              : 'Waiting for swing high sweep & rejection close',
-        },
-        {
-          label: '2. Confirmed CHoCH (M5 or M15)',
-          passed: displayBull ? revBuy_Choch : revSell_Choch,
-          detail: `M5 CHoCH: ${smc.lastChoch?.type ?? 'None'} · M15 CHoCH: ${m15Smc.lastChoch?.type ?? 'None'}`,
-        },
-        {
-          label: '3. Order Block / FVG Retracement (Preferred)',
-          passed: displayBull ? revBuy_ObOrFvg : revSell_ObOrFvg,
-          detail: displayBull
-            ? `Bull OBs: ${smc.activeBullishObs.length + m15Smc.activeBullishObs.length} · Bull FVGs: ${smc.activeBullishFvgs.length + m15Smc.activeBullishFvgs.length}`
-            : `Bear OBs: ${smc.activeBearishObs.length + m15Smc.activeBearishObs.length} · Bear FVGs: ${smc.activeBearishFvgs.length + m15Smc.activeBearishFvgs.length}`,
-        },
-        {
-          label: `4. Stochastic (${cfg.stochK},${cfg.stochD},${cfg.stochSlowing}) Crossover Timing`,
-          passed: displayBull ? revBuy_Stoch : revSell_Stoch,
-          detail: stochNote,
-        },
-        {
-          label: '5. Reversal Confirmation / Rejection Close',
-          passed: displayBull ? revBuy_Candle : revSell_Candle,
-          detail: `Last closed M5: ${confirmationCandle}`,
-        },
-        {
-          label: '6. Higher-TF Context (Non-Blocking for Reversal)',
-          passed: true,
-          detail: `H1 EMA50 slope ${h1.ema50Slope ?? 'FLAT'} (${h1.emaBias}) — Reversal allowed independently`,
-        },
-        {
-          label: '7. ATR Volatility & Anti-Chase Filter',
-          passed: displayBull ? revBuy_Filter : revSell_Filter,
-          detail: `ATR ${m5.atr ?? '—'} · ${filterDetailText}`,
-        },
-        {
-          label: '8. Risk, All-Session & Account Guard',
-          passed: riskHealthy && (displayBull ? cfg.allowBuy : cfg.allowSell),
-          detail: blockReason ? blockReason : `Equity $${Number(accountEquity ?? 0).toFixed(2)} · Risk ${settings.riskPercent}% · All-Session`,
-        },
-      ]
-    : [
-        {
-          label: '1. H1 Major Direction (EMA 50 vs 200)',
-          passed: displayBull ? contBuy_H1 : contSell_H1,
-          detail: `H1 EMA50 ${h1.ema50 ?? '—'} (${h1.ema50Slope ?? 'FLAT'}) vs EMA200 ${h1.ema200 ?? '—'}`,
-        },
-        {
-          label: '2. M15 Trend & Market Structure',
-          passed: displayBull ? contBuy_M15 : contSell_M15,
-          detail: `M15 EMA9/21: ${m15.ema9 ?? '—'}/${m15.ema21 ?? '—'} · M15 SMC: ${m15Smc.trendStructure}`,
-        },
-        {
-          label: '3. M5 Momentum (EMA 9/21 & Non-Chop)',
-          passed: displayBull ? contBuy_M5Ema : contSell_M5Ema,
-          detail: m5.isCompressedOrChoppy
-            ? 'EMA band compressed/choppy (sideways avoided)'
-            : `M5 EMA9 ${m5.ema9 ?? '—'} / EMA21 ${m5.ema21 ?? '—'}`,
-        },
-        {
-          label: '4. Pullback to EMA 9 or EMA 21',
-          passed: displayBull ? contBuy_Pullback : contSell_Pullback,
-          detail: pullbackToEma === 'NONE' ? 'Waiting for pullback touch' : `Touched ${pullbackToEma}`,
-        },
-        {
-          label: `5. Stochastic (${cfg.stochK},${cfg.stochD},${cfg.stochSlowing}) Crossover`,
-          passed: displayBull ? contBuy_Stoch : contSell_Stoch,
-          detail: stochNote,
-        },
-        {
-          label: '6. Bullish/Bearish SMC Confirmation',
-          passed: displayBull ? contBuy_Smc : contSell_Smc,
-          detail: smc.evidenceSummary.slice(0, 3).join(' · '),
-        },
-        {
-          label: '7. M5 Rejection / Confirmation Close',
-          passed: displayBull ? contBuy_Candle : contSell_Candle,
-          detail: `Last closed M5: ${confirmationCandle}`,
-        },
-        {
-          label: '8. ATR Volatility & Anti-Chase Filter',
-          passed: displayBull ? contBuy_Filter : contSell_Filter,
-          detail: `ATR ${m5.atr ?? '—'} · ${filterDetailText}`,
-        },
-        {
-          label: '9. Multi-TF Data Warmup',
-          passed: hasContinuationData,
-          detail: `H1 ${h1.barsCount} · M15 ${m15.barsCount} · M5 ${m5.barsCount} closed bars`,
-        },
-        {
-          label: '10. Risk, All-Session & Account Guard',
-          passed: riskHealthy && (displayBull ? cfg.allowBuy : cfg.allowSell),
-          detail: blockReason ? blockReason : `Equity $${Number(accountEquity ?? 0).toFixed(2)} · Risk ${settings.riskPercent}% · All-Session`,
-        },
-      ];
+  const conditions: StrategyConditionItem[] = [
+    {
+      label: '1. H1 Major Direction (EMA 21/50/200)',
+      passed: displayBull ? contBuy_H1 : contSell_H1,
+      detail: `H1 EMA21 ${h1.ema21 ?? '—'} · EMA50 ${h1.ema50 ?? '—'} · EMA200 ${h1.ema200 ?? '—'}`,
+    },
+    {
+      label: '2. M15 Trend Agreement (Must Match H1)',
+      passed: displayBull ? contBuy_M15 : contSell_M15,
+      detail: `M15 EMA9/21/50: ${m15.ema9 ?? '—'}/${m15.ema21 ?? '—'}/${m15.ema50 ?? '—'} · SMC: ${m15Smc.trendStructure}`,
+    },
+    {
+      label: '3. M5 Volatility & Non-Chop',
+      passed: displayBull ? contBuy_M5Ema : contSell_M5Ema,
+      detail: m5.isCompressedOrChoppy
+        ? 'EMA band compressed/choppy (sideways avoided)'
+        : `M5 EMA9 ${m5.ema9 ?? '—'} / EMA21 ${m5.ema21 ?? '—'}`,
+    },
+    {
+      label: '4. Pullback to M15/M5 EMA 21',
+      passed: displayBull ? contBuy_Pullback : contSell_Pullback,
+      detail: pullbackToEma === 'NONE' ? 'Waiting for pullback to EMA21' : `Touched ${pullbackToEma}`,
+    },
+    {
+      label: `5. Strict Stochastic (${cfg.stochK},${cfg.stochD},${cfg.stochSlowing}) Oversold/Overbought`,
+      passed: displayBull ? contBuy_Stoch : contSell_Stoch,
+      detail: stochNote,
+    },
+    {
+      label: '6. M15 SMC Structure Confirmation',
+      passed: displayBull ? contBuy_Smc : contSell_Smc,
+      detail: m15Smc.evidenceSummary.slice(0, 3).join(' · '),
+    },
+    {
+      label: '7. M5 Confirmation Close (>=35% Body)',
+      passed: displayBull ? contBuy_Candle : contSell_Candle,
+      detail: `Last closed M5: ${confirmationCandle}`,
+    },
+    {
+      label: '8. ATR Volatility & Anti-Chase Filter',
+      passed: displayBull ? contBuy_Filter : contSell_Filter,
+      detail: `M15 ATR ${m15.atr ?? '—'} / M5 ATR ${m5.atr ?? '—'} · ${filterDetailText}`,
+    },
+    {
+      label: '9. Multi-TF Data Warmup',
+      passed: hasContinuationData,
+      detail: `H1 ${h1.barsCount} · M15 ${m15.barsCount} · M5 ${m5.barsCount} closed bars`,
+    },
+    {
+      label: '10. Risk, Liquid Session & Account Guard',
+      passed: riskHealthy && (displayBull ? cfg.allowBuy : cfg.allowSell),
+      detail: blockReason ? blockReason : `Equity $${Number(accountEquity ?? 0).toFixed(2)} · Risk ${settings.riskPercent}% · 08:00–22:00 CAT`,
+    },
+  ];
 
   const expiresAt =
     candidateAction !== 'WAIT'
@@ -1639,16 +1552,14 @@ export function evaluateEmaStochasticProSignal(params: {
 
   const emaSummary = `H1:${h1.emaBias}(${h1.ema50Slope ?? 'FLAT'}) M15:${m15.emaBias} M5:${m5.ema9 ?? '—'}/${m5.ema21 ?? '—'}/${m5.ema50 ?? '—'}/${m5.ema200 ?? '—'}`;
   const stochSummary = `K:${m5Stoch.k ?? '—'} D:${m5Stoch.d ?? '—'} (${m5Stoch.cross} · ${stochNote})`;
-  const smcSummary = [...smc.evidenceSummary, `M15:${m15Smc.trendStructure}${m15Smc.lastChoch ? ` ${m15Smc.lastChoch.type}` : ''}`].join(' | ');
+  const smcSummary = [...m15Smc.evidenceSummary, `M5:${smc.trendStructure}`].join(' | ');
 
   const setupLabel = activeSetupType ? `${activeSetupType} · ${marketCondition}` : marketCondition;
 
   const reason =
     candidateAction !== 'WAIT' && activeSetupType
-      ? activeSetupType === 'REVERSAL_BUY' || activeSetupType === 'REVERSAL_SELL'
-        ? `EMA STOCHASTIC PRO ${activeSetupType}: ${bullSweepObj?.label ?? bearSweepObj?.label ?? 'Liquidity Sweep'} + CHoCH (${smc.lastChoch?.type ?? m15Smc.lastChoch?.type})${(revBuy_ObOrFvg || revSell_ObOrFvg) ? ' + OB/FVG' : ''}, ${stochNote}`
-        : `EMA STOCHASTIC PRO ${activeSetupType}: H1/M15 ${overallTrend}, M5 pullback ${pullbackToEma}, ${stochNote}, SMC ${smc.lastSweep?.label ?? smc.lastBos?.type ?? smc.trendStructure}`
-      : blockReason ?? 'Scanning closed H1/M15/M5 candles across all open sessions';
+      ? `EMA STOCHASTIC PRO ${activeSetupType}: H1+M15 ${overallTrend} agreed, EMA21 pullback, ${stochNote}, M15 SMC ${m15Smc.lastBos?.type ?? m15Smc.trendStructure} (TP1 1:${cfg.tp1Rr} / TP2 1:${cfg.tp2Rr})`
+      : blockReason ?? 'Scanning closed H1/M15/M5 candles for H1+M15 alignment and Stochastic <=20/>=80';
 
   const signal: TradeSignal = {
     id: `emapro-${lastM5?.openTimeMs ?? nowMs}-${activeSetupType ?? candidateAction}`,
@@ -1669,7 +1580,7 @@ export function evaluateEmaStochasticProSignal(params: {
     tp1,
     tp2,
     tp3,
-    target: tp2, // Minimum 1:2 R:R target
+    target: tp2, // Final 1:2.5 R:R target
     rrRatio: cfg.tp2Rr,
     netRrRatio: spreadEvaluation.costBreakdown?.netRr ?? null,
     estimatedCostDollars: spreadEvaluation.costBreakdown?.totalEstimatedCostDollars ?? null,
@@ -1956,26 +1867,28 @@ function executeBacktestSimulation(params: {
   } = params;
 
   const cfg = mergeEmaProConfig(settings.emaPro);
-  const symbolSpec: SymbolSpecification = params.symbolSpec ?? {
+  const rawSymbolSpec: SymbolSpecification = params.symbolSpec ?? {
     ...DEFAULT_SYMBOL_SPEC,
     symbol: cfg.xauusdSymbol || 'XAUUSD',
     commissionPerLot: cfg.commissionPerLot,
   };
+  // For small starting balances ($100-$250), use micro/cent contract unit (1 oz/lot) so risk % sizing & compounding work without rejecting standard 0.01 lots
+  const symbolSpec: SymbolSpecification =
+    startingBalance <= 250 && rawSymbolSpec.contractSize >= 50
+      ? {
+          ...rawSymbolSpec,
+          contractSize: 1,
+          currency: 'USD',
+        }
+      : rawSymbolSpec;
 
   const observedSamples = (params.observedSpreadSamples ?? []).filter(
     (s) => s.hasTwoSidedQuote !== false && Number.isFinite(s.spreadPoints) && s.spreadPoints > 0
   );
-  const observedMedian =
-    observedSamples.length > 0
-      ? (() => {
-          const sorted = observedSamples.map((s) => s.spreadPoints).sort((a, b) => a - b);
-          return Math.round(sorted[Math.floor(sorted.length / 2)] * 10) / 10;
-        })()
-      : null;
-
-  const spreadPips = observedMedian ?? 30;
-  const commissionPerLot = cfg.commissionPerLot > 0 ? cfg.commissionPerLot : 7.0;
-  const slippagePips = cfg.estimatedSlippagePoints > 0 ? cfg.estimatedSlippagePoints : 10;
+  const baseCommission = cfg.commissionPerLot > 0 ? cfg.commissionPerLot : 7.0;
+  const commissionPerLot =
+    symbolSpec.contractSize < 50 ? baseCommission * (symbolSpec.contractSize / 100) : baseCommission;
+  const slippagePips = cfg.estimatedSlippagePoints > 0 ? cfg.estimatedSlippagePoints : 5;
 
   const closedM5 = filterClosedCandles(m5Candles);
   const closedM15 =
@@ -1988,9 +1901,15 @@ function executeBacktestSimulation(params: {
       : aggregateCandles(closedM15, 60 * 60_000);
 
   const entrySeries = closedM5.length >= 220 ? closedM5 : closedM15;
-  const cutoffMs = Date.now() - periodDays * 86_400_000;
-  const scopedEntries = entrySeries.filter((c) => c.openTimeMs >= cutoffMs);
-  const workingBars = scopedEntries.length >= 220 ? scopedEntries : entrySeries;
+  const latestBarMs =
+    entrySeries.length > 0 ? entrySeries[entrySeries.length - 1].openTimeMs : Date.now();
+  const cutoffMs = Math.max(Date.now(), latestBarMs) - periodDays * 86_400_000;
+  const firstScopedIdx = entrySeries.findIndex((c) => c.openTimeMs >= cutoffMs);
+  // Keep 205 bars prior to cutoff for EMA200 warmup, then simulate trades strictly in period window
+  const warmupStartIdx =
+    firstScopedIdx >= 0 ? Math.max(0, firstScopedIdx - 205) : 0;
+  const workingBars = entrySeries.slice(warmupStartIdx);
+  const tradeWindowStartMs = firstScopedIdx >= 0 ? entrySeries[firstScopedIdx].openTimeMs : 0;
 
   if (!masterFeedConnected || workingBars.length < 220) {
     return {
@@ -2036,7 +1955,7 @@ function executeBacktestSimulation(params: {
         maxDrawdownPct: 0,
         maxAutoLotCap,
         skippedSetupsCount: 0,
-        assumptions: { spreadPips, commissionPerLot, slippagePips },
+        assumptions: { spreadPips: 0, commissionPerLot, slippagePips },
         equityCurve: [],
         trades: [],
         blockedEntries: [],
@@ -2061,9 +1980,7 @@ function executeBacktestSimulation(params: {
     currentStop: number;
     tp1: number;
     tp2: number;
-    tp3: number;
     tp1Hit: boolean;
-    tp2Hit: boolean;
     lots: number;
     remainingFrac: number;
     realizedDollars: number;
@@ -2076,12 +1993,13 @@ function executeBacktestSimulation(params: {
   const openTrades: SimOpenTrade[] = [];
   const trades: BacktestTradeResult[] = [];
   const blockedEntries: BacktestTradeResult[] = [];
+  const startClock = getLusakaClock(workingBars[0].openTimeMs);
   const equityCurve: BacktestEquityPoint[] = [
     {
       index: 0,
       timestampMs: workingBars[0].openTimeMs,
-      dateLusaka: workingBars[0].openTimeLusaka.slice(0, 10) || 'Start',
-      timeLusaka: workingBars[0].openTimeLusaka,
+      dateLusaka: workingBars[0].openTimeLusaka?.slice(0, 10) || startClock.dateLusaka,
+      timeLusaka: workingBars[0].openTimeLusaka || startClock.timeLusaka,
       balance: round2(balance),
       pnlDollars: 0,
       label: 'Start',
@@ -2101,14 +2019,16 @@ function executeBacktestSimulation(params: {
   let largestLoss = 0;
   let netR = 0;
   let qualifiedOpportunities = 0;
-  let rejectedBySpread = 0;
-  let acceptedAbove45Points = 0;
-  let sumSpreadAtEntry = 0;
+  const rejectedBySpread = 0;
+  const acceptedAbove45Points = 0;
+  const sumSpreadAtEntry = 0;
   let totalCostsDollars = 0;
+  let lastTradeBarIndex = -100;
   const distinctDays = new Set<string>();
 
   const slippageDollarsPerPrice = slippagePips * symbolSpec.pointSize;
   const simSpreadHistory: SpreadSampleRecord[] = observedSamples.slice(-120).map((s) => ({ ...s }));
+  const effectiveSimRiskPct = startingBalance <= 250 ? Math.max(settings.riskPercent || 0.5, 1.0) : settings.riskPercent;
 
   // Advancing M15 & H1 pointers keep chronological slicing fast without look-ahead
   let m15Ptr = 0;
@@ -2117,12 +2037,22 @@ function executeBacktestSimulation(params: {
   for (let i = 205; i < workingBars.length; i += 1) {
     const bar = workingBars[i];
     const clk = getLusakaClock(bar.openTimeMs);
-    distinctDays.add(clk.dateLusaka);
+    if (bar.openTimeMs >= tradeWindowStartMs) {
+      distinctDays.add(clk.dateLusaka);
+    }
 
-    while (m15Ptr < closedM15.length && closedM15[m15Ptr].openTimeMs <= bar.openTimeMs) {
+    const entryBarStepMs = entrySeries === closedM5 ? 5 * 60_000 : 15 * 60_000;
+    const barEndMs = bar.openTimeMs + entryBarStepMs;
+    while (
+      m15Ptr < closedM15.length &&
+      closedM15[m15Ptr].openTimeMs + 15 * 60_000 <= barEndMs
+    ) {
       m15Ptr += 1;
     }
-    while (h1Ptr < closedH1.length && closedH1[h1Ptr].openTimeMs <= bar.openTimeMs) {
+    while (
+      h1Ptr < closedH1.length &&
+      closedH1[h1Ptr].openTimeMs + 60 * 60_000 <= barEndMs
+    ) {
       h1Ptr += 1;
     }
 
@@ -2137,7 +2067,7 @@ function executeBacktestSimulation(params: {
 
     const barPrice = roundToDigits(bar.close, symbolSpec.digits);
 
-    // 1) Update open positions strictly using single OHLC bar prices
+    // 1) Update open positions strictly using single OHLC bar prices (2 Targets: TP1 1:1.5 + BE trail, TP2 1:2.5 final exit)
     for (let idx = openTrades.length - 1; idx >= 0; idx -= 1) {
       const pos = openTrades[idx];
       let closedNow = false;
@@ -2155,31 +2085,21 @@ function executeBacktestSimulation(params: {
           if (!pos.tp1Hit && bar.high >= pos.tp1) {
             pos.tp1Hit = true;
             tp1PartialsHit += 1;
-            const partFrac = cfg.partialProfitEnabled ? 0.34 : 0;
+            const partFrac = cfg.partialProfitEnabled ? 0.5 : 0;
             if (partFrac > 0) {
               pos.realizedDollars += (pos.tp1 - pos.entry) * pos.lots * partFrac * symbolSpec.contractSize;
               pos.remainingFrac = round2(pos.remainingFrac - partFrac);
             }
-            if (cfg.moveSlToTp1OnTp1) pos.currentStop = pos.tp1;
+            if (cfg.moveSlToTp1OnTp1) pos.currentStop = pos.entry;
           }
-          if (!pos.tp2Hit && bar.high >= pos.tp2) {
-            pos.tp2Hit = true;
-            const partFrac = cfg.partialProfitEnabled ? 0.33 : 0;
-            if (partFrac > 0) {
-              pos.realizedDollars += (pos.tp2 - pos.entry) * pos.lots * partFrac * symbolSpec.contractSize;
-              pos.remainingFrac = round2(pos.remainingFrac - partFrac);
-            }
-            if (cfg.moveSlToTp2OnTp2) pos.currentStop = pos.tp2;
-          }
-          if (bar.high >= pos.tp3) {
+          if (bar.high >= pos.tp2) {
             closedNow = true;
-            exitPrice = roundToDigits(pos.tp3 - slippageDollarsPerPrice * 0.5, symbolSpec.digits);
+            exitPrice = roundToDigits(pos.tp2 - slippageDollarsPerPrice * 0.5, symbolSpec.digits);
             pos.realizedDollars += (exitPrice - pos.entry) * pos.lots * pos.remainingFrac * symbolSpec.contractSize;
             outcome = pos.realizedDollars >= 0 ? 'WIN' : 'LOSS';
           }
         }
       } else {
-        // SELL positions use single candle price without added spread
         if (bar.high >= pos.currentStop) {
           closedNow = true;
           exitPrice = roundToDigits(pos.currentStop + slippageDollarsPerPrice, symbolSpec.digits);
@@ -2190,25 +2110,16 @@ function executeBacktestSimulation(params: {
           if (!pos.tp1Hit && bar.low <= pos.tp1) {
             pos.tp1Hit = true;
             tp1PartialsHit += 1;
-            const partFrac = cfg.partialProfitEnabled ? 0.34 : 0;
+            const partFrac = cfg.partialProfitEnabled ? 0.5 : 0;
             if (partFrac > 0) {
               pos.realizedDollars += (pos.entry - pos.tp1) * pos.lots * partFrac * symbolSpec.contractSize;
               pos.remainingFrac = round2(pos.remainingFrac - partFrac);
             }
-            if (cfg.moveSlToTp1OnTp1) pos.currentStop = pos.tp1;
+            if (cfg.moveSlToTp1OnTp1) pos.currentStop = pos.entry;
           }
-          if (!pos.tp2Hit && bar.low <= pos.tp2) {
-            pos.tp2Hit = true;
-            const partFrac = cfg.partialProfitEnabled ? 0.33 : 0;
-            if (partFrac > 0) {
-              pos.realizedDollars += (pos.entry - pos.tp2) * pos.lots * partFrac * symbolSpec.contractSize;
-              pos.remainingFrac = round2(pos.remainingFrac - partFrac);
-            }
-            if (cfg.moveSlToTp2OnTp2) pos.currentStop = pos.tp2;
-          }
-          if (bar.low <= pos.tp3) {
+          if (bar.low <= pos.tp2) {
             closedNow = true;
-            exitPrice = roundToDigits(pos.tp3 + slippageDollarsPerPrice * 0.5, symbolSpec.digits);
+            exitPrice = roundToDigits(pos.tp2 + slippageDollarsPerPrice * 0.5, symbolSpec.digits);
             pos.realizedDollars += (pos.entry - exitPrice) * pos.lots * pos.remainingFrac * symbolSpec.contractSize;
             outcome = pos.realizedDollars >= 0 ? 'WIN' : 'LOSS';
           }
@@ -2236,7 +2147,7 @@ function executeBacktestSimulation(params: {
           if (netPnl < largestLoss) largestLoss = netPnl;
           consecLosses += 1;
         }
-        const riskOneR = Math.max(0.5, Math.abs(pos.entry - pos.initialStop) * pos.lots * symbolSpec.contractSize);
+        const riskOneR = Math.max(0.25, Math.abs(pos.entry - pos.initialStop) * pos.lots * symbolSpec.contractSize);
         const pnlR = round2(netPnl / riskOneR);
         netR = round2(netR + pnlR);
 
@@ -2252,10 +2163,9 @@ function executeBacktestSimulation(params: {
           stop: pos.initialStop,
           tp1: pos.tp1,
           tp2: pos.tp2,
-          tp3: pos.tp3,
           target: pos.tp2,
           tp1Hit: pos.tp1Hit,
-          tp2Hit: pos.tp2Hit,
+          tp2Hit: outcome === 'WIN',
           exit: exitPrice,
           outcome,
           pnlR,
@@ -2288,7 +2198,8 @@ function executeBacktestSimulation(params: {
     }
 
     // 2) Evaluate new entry strictly up to bar i
-    if (clk.isWeekend) continue;
+    if (bar.openTimeMs < tradeWindowStartMs) continue;
+    if (clk.isWeekend || i - lastTradeBarIndex < 6) continue;
 
     const m5Slice = workingBars.slice(Math.max(0, i - 260), i + 1);
     const m15Slice = closedM15.slice(Math.max(0, m15Ptr - 260), m15Ptr);
@@ -2318,7 +2229,7 @@ function executeBacktestSimulation(params: {
       h1Candles: h1Slice,
       m15Candles: m15Slice,
       m5Candles: m5Slice,
-      settings: { ...settings, emaPro: cfg },
+      settings: { ...settings, riskPercent: effectiveSimRiskPct, emaPro: cfg },
       levels: simLevels,
       phase: session,
       latestPrice: barPrice,
@@ -2345,7 +2256,6 @@ function executeBacktestSimulation(params: {
         signal.stop !== null &&
         signal.tp1 !== null &&
         signal.tp2 !== null &&
-        typeof signal.tp3 === 'number' &&
         signal.suggestedLots >= 0.01
       ) {
         const filledEntry =
@@ -2365,9 +2275,7 @@ function executeBacktestSimulation(params: {
           currentStop: signal.stop,
           tp1: signal.tp1,
           tp2: signal.tp2,
-          tp3: signal.tp3,
           tp1Hit: false,
-          tp2Hit: false,
           lots: signal.suggestedLots,
           remainingFrac: 1.0,
           realizedDollars: 0,
@@ -2376,6 +2284,7 @@ function executeBacktestSimulation(params: {
           reason: signal.reason,
           entrySpreadPoints: 0,
         });
+        lastTradeBarIndex = i;
         tradesToday += 1;
         if (session === 'ASIAN_SESSION') asianToday += 1;
         else if (session === 'LONDON_SESSION') londonToday += 1;
@@ -2393,7 +2302,6 @@ function executeBacktestSimulation(params: {
         stop: bar.close,
         tp1: bar.close,
         tp2: bar.close,
-        tp3: bar.close,
         target: bar.close,
         tp1Hit: false,
         exit: bar.close,

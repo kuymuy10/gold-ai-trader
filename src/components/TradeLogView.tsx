@@ -147,8 +147,8 @@ export function TradeLogView({
     const riskDist = Math.max(0.1, Math.abs(entryVal - stopVal));
     const defaultTp2 =
       side === 'BUY'
-        ? entryVal + riskDist * (settings?.emaPro?.tp2Rr ?? 2)
-        : entryVal - riskDist * (settings?.emaPro?.tp2Rr ?? 2);
+        ? entryVal + riskDist * (settings?.emaPro?.tp2Rr ?? 2.5)
+        : entryVal - riskDist * (settings?.emaPro?.tp2Rr ?? 2.5);
     const tp2Val = tp2Input.trim() ? Number(tp2Input) : roundToDigits(defaultTp2, priceDigits);
 
     if (!Number.isFinite(stopVal) || stopVal <= 0 || !Number.isFinite(tp2Val) || tp2Val <= 0) {
@@ -173,12 +173,11 @@ export function TradeLogView({
       return;
     }
 
+    const tp1RrVal = settings?.emaPro?.tp1Rr ?? 1.5;
     const tp1Val = tp1Input.trim()
       ? Number(tp1Input)
-      : roundToDigits(side === 'BUY' ? entryVal + riskDist : entryVal - riskDist, priceDigits);
-    const tp3Val = tp3Input.trim()
-      ? Number(tp3Input)
-      : roundToDigits(side === 'BUY' ? entryVal + riskDist * 3 : entryVal - riskDist * 3, priceDigits);
+      : roundToDigits(side === 'BUY' ? entryVal + riskDist * tp1RrVal : entryVal - riskDist * tp1RrVal, priceDigits);
+    const tp3Val = tp3Input.trim() ? Number(tp3Input) : undefined;
     const lotsVal = Math.max(0.01, Number(lotsInput || 0.01));
 
     setIsSubmitting(true);
@@ -205,7 +204,7 @@ export function TradeLogView({
         executionMode: 'MANUAL',
         notes:
           notesInput.trim() ||
-          `Manual EMA STOCHASTIC PRO ${side} (3-TP trailing SL)`,
+          `Manual EMA STOCHASTIC PRO ${side} (TP1 1:1.5 BE / TP2 1:2.5)`,
         setupStatus: 'EMA_PRO Manual',
       });
       if (!res.ok) {
@@ -443,33 +442,33 @@ export function TradeLogView({
             />
           </label>
           <label className="block text-xs">
-            <span className="text-slate-400">TP1 (1:1)</span>
+            <span className="text-slate-400">TP1 (1:1.5)</span>
             <input
               type="number"
               step="0.01"
-              placeholder="Auto 1:1"
+              placeholder="Auto 1:1.5"
               value={tp1Input}
               onChange={(e) => setTp1Input(e.target.value)}
               className="mt-1 w-full px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-xs font-mono text-slate-100 focus:outline-none focus:border-[#D4A853]"
             />
           </label>
           <label className="block text-xs">
-            <span className="text-slate-400">TP2 (1:2)</span>
+            <span className="text-slate-400">TP2 (1:2.5)</span>
             <input
               type="number"
               step="0.01"
-              placeholder="Auto 1:2"
+              placeholder="Auto 1:2.5"
               value={tp2Input}
               onChange={(e) => setTp2Input(e.target.value)}
               className="mt-1 w-full px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-xs font-mono text-slate-100 focus:outline-none focus:border-[#D4A853]"
             />
           </label>
           <label className="block text-xs">
-            <span className="text-slate-400">TP3 (1:3)</span>
+            <span className="text-slate-400">TP3 (Optional)</span>
             <input
               type="number"
               step="0.01"
-              placeholder="Auto 1:3"
+              placeholder="None (2-TP)"
               value={tp3Input}
               onChange={(e) => setTp3Input(e.target.value)}
               className="mt-1 w-full px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-xs font-mono text-slate-100 focus:outline-none focus:border-[#D4A853]"
@@ -601,7 +600,7 @@ export function TradeLogView({
 
           {trades.length === 0 ? (
             <div className="py-12 text-center text-xs text-slate-400">
-              No trades logged yet. Confirmed signals or manual entries appear here with TP1/TP2/TP3 trailing SL tracking.
+              No trades logged yet. Confirmed signals or manual entries appear here with TP1 (1:1.5 BE) and TP2 (1:2.5) tracking.
             </div>
           ) : (
             <div className="mt-3 overflow-x-auto">

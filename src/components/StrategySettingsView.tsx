@@ -721,14 +721,14 @@ export function StrategySettingsView({
           <div className="border border-white/8 bg-[#111722] rounded-lg p-5 space-y-4">
             <div className="border-b border-white/8 pb-3">
               <h2 className="text-sm font-semibold text-[#E5B85C]">
-                4. 3-TP Targets, Trailing SL &amp; Entry Slippage Guards
+                4. 2-TP Targets, Breakeven Trail &amp; Entry Slippage Guards
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                TP1 = 1:1 (moves SL to TP1), TP2 = 1:2 (moves SL to TP2), TP3 = 1:3 runner. Never widens SL.
+                TP1 = 1:1.5 (50% partial close + moves SL to Breakeven), TP2 = 1:2.5 (final exit). Never widens SL.
               </p>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <label className="block text-xs">
                 <span className="text-slate-400">Min R:R Ratio</span>
                 <input
@@ -742,7 +742,7 @@ export function StrategySettingsView({
                 />
               </label>
               <label className="block text-xs">
-                <span className="text-slate-400">TP1 R:R</span>
+                <span className="text-slate-400">TP1 R:R (50% Partial + BE)</span>
                 <input
                   type="number"
                   step="0.1"
@@ -754,7 +754,7 @@ export function StrategySettingsView({
                 />
               </label>
               <label className="block text-xs">
-                <span className="text-slate-400">TP2 R:R</span>
+                <span className="text-slate-400">TP2 R:R (Final Exit)</span>
                 <input
                   type="number"
                   step="0.1"
@@ -762,18 +762,6 @@ export function StrategySettingsView({
                   max="5.0"
                   value={emaPro.tp2Rr}
                   onChange={(e) => handleEmaNumChange('tp2Rr', e.target.value)}
-                  className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono text-xs focus:outline-none focus:border-[#D4A853]"
-                />
-              </label>
-              <label className="block text-xs">
-                <span className="text-slate-400">TP3 R:R</span>
-                <input
-                  type="number"
-                  step="0.1"
-                  min="1.5"
-                  max="10.0"
-                  value={emaPro.tp3Rr}
-                  onChange={(e) => handleEmaNumChange('tp3Rr', e.target.value)}
                   className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono text-xs focus:outline-none focus:border-[#D4A853]"
                 />
               </label>
@@ -828,9 +816,9 @@ export function StrategySettingsView({
               </label>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
               <label className="flex items-center justify-between gap-2 px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-[11px] text-slate-200 cursor-pointer">
-                <span>Partial Profit</span>
+                <span>Partial Profit (50% at TP1)</span>
                 <input
                   type="checkbox"
                   checked={emaPro.partialProfitEnabled}
@@ -839,20 +827,11 @@ export function StrategySettingsView({
                 />
               </label>
               <label className="flex items-center justify-between gap-2 px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-[11px] text-slate-200 cursor-pointer">
-                <span>TP1 Hit → SL to TP1</span>
+                <span>TP1 Hit → SL to Breakeven</span>
                 <input
                   type="checkbox"
                   checked={emaPro.moveSlToTp1OnTp1}
                   onChange={(e) => handleEmaField('moveSlToTp1OnTp1', e.target.checked)}
-                  className="accent-[#D4A853]"
-                />
-              </label>
-              <label className="flex items-center justify-between gap-2 px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-[11px] text-slate-200 cursor-pointer">
-                <span>TP2 Hit → SL to TP2</span>
-                <input
-                  type="checkbox"
-                  checked={emaPro.moveSlToTp2OnTp2}
-                  onChange={(e) => handleEmaField('moveSlToTp2OnTp2', e.target.checked)}
                   className="accent-[#D4A853]"
                 />
               </label>
@@ -1135,7 +1114,7 @@ export function StrategySettingsView({
                   TP &amp; SL Hit Alerts
                 </div>
                 <p className="text-[11px] text-slate-400 mt-1">
-                  Send a Telegram push notification when TP1, TP2, TP3/Final TP, Breakeven, or Stop Loss triggers, including realized P&amp;L and updated balance.
+                  Send a Telegram push notification when TP1, TP2/Final TP, Breakeven, or Stop Loss triggers, including realized P&amp;L and updated balance.
                 </p>
               </div>
               <button

@@ -286,8 +286,8 @@ export function SessionBotView({
         stop: activeSignal.stop ?? activeSignal.entry,
         tp1: tp1Val,
         tp2: tp2Val,
-        tp3: activeSignal.tp3 ?? undefined,
-        target: activeSignal.tp3 ?? tp2Val,
+        tp3: null,
+        target: tp2Val,
         rrRatio: activeSignal.rrRatio,
         lots: autoLotInfo?.effectiveLot ?? activeSignal.suggestedLots,
         riskDollars: activeSignal.riskDollars,
@@ -336,12 +336,8 @@ export function SessionBotView({
         side === 'BUY' ? entry + stopDist * emaCfg.tp2Rr : entry - stopDist * emaCfg.tp2Rr,
         priceDigits
       );
-      const tp3 = roundToDigits(
-        side === 'BUY' ? entry + stopDist * emaCfg.tp3Rr : entry - stopDist * emaCfg.tp3Rr,
-        priceDigits
-      );
 
-      const rrRatio = Math.round((Math.abs(tp3 - entry) / Math.max(0.1, stopDist)) * 100) / 100;
+      const rrRatio = Math.round((Math.abs(tp2 - entry) / Math.max(0.1, stopDist)) * 100) / 100;
       const lotsToUse = autoLotInfo?.effectiveLot ?? settings.defaultLotSize;
       const activeSessionTag =
         bot.phase === 'ASIAN_SESSION' ||
@@ -360,8 +356,8 @@ export function SessionBotView({
         stop,
         tp1,
         tp2,
-        tp3,
-        target: tp3,
+        tp3: null,
+        target: tp2,
         rrRatio,
         lots: lotsToUse,
         riskDollars: Math.round(stopDist * lotsToUse * (symbolSpec?.contractSize ?? 100) * 100) / 100,
@@ -1144,7 +1140,7 @@ export function SessionBotView({
           </p>
         )}
 
-        <div className="mt-3 grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs font-mono tabular-nums">
+        <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono tabular-nums">
           <div className="bg-[#0B0F17] border border-white/8 rounded px-3 py-2">
             <div className="text-[11px] text-slate-400">Entry (M5 Close)</div>
             <div className="mt-0.5 font-semibold text-slate-100">
@@ -1154,7 +1150,7 @@ export function SessionBotView({
             </div>
           </div>
           <div className="bg-[#0B0F17] border border-white/8 rounded px-3 py-2">
-            <div className="text-[11px] text-slate-400">SL (Swing + ATR)</div>
+            <div className="text-[11px] text-slate-400">SL (ATR-Anchored)</div>
             <div className="mt-0.5 font-semibold text-red-300">
               {typeof activeSignal.stop === 'number' && Number.isFinite(activeSignal.stop)
                 ? `$${activeSignal.stop.toFixed(priceDigits)}`
@@ -1162,7 +1158,7 @@ export function SessionBotView({
             </div>
           </div>
           <div className="bg-[#0B0F17] border border-white/8 rounded px-3 py-2">
-            <div className="text-[11px] text-slate-400">TP1 (1:{emaCfg.tp1Rr} -&gt; Trail)</div>
+            <div className="text-[11px] text-slate-400">TP1 (1:{emaCfg.tp1Rr} → BE)</div>
             <div className="mt-0.5 font-semibold text-emerald-300">
               {typeof activeSignal.tp1 === 'number' && Number.isFinite(activeSignal.tp1)
                 ? `$${activeSignal.tp1.toFixed(priceDigits)}`
@@ -1170,18 +1166,10 @@ export function SessionBotView({
             </div>
           </div>
           <div className="bg-[#0B0F17] border border-white/8 rounded px-3 py-2">
-            <div className="text-[11px] text-slate-400">TP2 (1:{emaCfg.tp2Rr} -&gt; Trail)</div>
+            <div className="text-[11px] text-slate-400">TP2 (1:{emaCfg.tp2Rr} Final)</div>
             <div className="mt-0.5 font-semibold text-[#E5B85C]">
               {typeof activeSignal.tp2 === 'number' && Number.isFinite(activeSignal.tp2)
                 ? `$${activeSignal.tp2.toFixed(priceDigits)}`
-                : '—'}
-            </div>
-          </div>
-          <div className="bg-[#0B0F17] border border-white/8 rounded px-3 py-2">
-            <div className="text-[11px] text-slate-400">TP3 (1:{emaCfg.tp3Rr} Runner)</div>
-            <div className="mt-0.5 font-semibold text-sky-300">
-              {typeof activeSignal.tp3 === 'number' && Number.isFinite(activeSignal.tp3)
-                ? `$${activeSignal.tp3.toFixed(priceDigits)}`
                 : '—'}
             </div>
           </div>
@@ -1373,7 +1361,7 @@ export function SessionBotView({
                   {activeSignal.action !== 'WAIT' &&
                   typeof activeSignal.entry === 'number' &&
                   Number.isFinite(activeSignal.entry)
-                    ? `${activeSignal.action === 'BUY' ? 'LONG' : 'SHORT'} @ $${activeSignal.entry.toFixed(priceDigits)} | SL ${typeof activeSignal.stop === 'number' && Number.isFinite(activeSignal.stop) ? `$${activeSignal.stop.toFixed(priceDigits)}` : '—'} | TP1 ${typeof activeSignal.tp1 === 'number' && Number.isFinite(activeSignal.tp1) ? `$${activeSignal.tp1.toFixed(priceDigits)}` : '—'} | TP2 ${typeof activeSignal.tp2 === 'number' && Number.isFinite(activeSignal.tp2) ? `$${activeSignal.tp2.toFixed(priceDigits)}` : '—'}${typeof activeSignal.tp3 === 'number' && Number.isFinite(activeSignal.tp3) ? ` | TP3 $${activeSignal.tp3.toFixed(priceDigits)}` : ''}`
+                    ? `${activeSignal.action === 'BUY' ? 'LONG' : 'SHORT'} @ $${activeSignal.entry.toFixed(priceDigits)} | SL ${typeof activeSignal.stop === 'number' && Number.isFinite(activeSignal.stop) ? `$${activeSignal.stop.toFixed(priceDigits)}` : '—'} | TP1 ${typeof activeSignal.tp1 === 'number' && Number.isFinite(activeSignal.tp1) ? `$${activeSignal.tp1.toFixed(priceDigits)}` : '—'} | TP2 ${typeof activeSignal.tp2 === 'number' && Number.isFinite(activeSignal.tp2) ? `$${activeSignal.tp2.toFixed(priceDigits)}` : '—'}`
                     : activeSignal.reason}
                 </p>
               </div>
@@ -1389,7 +1377,7 @@ export function SessionBotView({
                 </div>
               </div>
               <div className="bg-[#0B0F17]/70 border border-white/8 rounded p-2.5">
-                <div className="text-[11px] text-slate-400">Swing + ATR SL</div>
+                <div className="text-[11px] text-slate-400">ATR Stop Loss</div>
                 <div className="mt-1 font-mono tabular-nums text-sm font-bold text-red-300">
                   {typeof activeSignal.stop === 'number' && Number.isFinite(activeSignal.stop)
                     ? `$${activeSignal.stop.toFixed(priceDigits)}`
@@ -1397,7 +1385,7 @@ export function SessionBotView({
                 </div>
               </div>
               <div className="bg-[#0B0F17]/70 border border-white/8 rounded p-2.5">
-                <div className="text-[11px] text-slate-400">TP1 (1:{emaCfg.tp1Rr})</div>
+                <div className="text-[11px] text-slate-400">TP1 (1:{emaCfg.tp1Rr} BE)</div>
                 <div className="mt-1 font-mono tabular-nums text-sm font-bold text-emerald-300">
                   {typeof activeSignal.tp1 === 'number' && Number.isFinite(activeSignal.tp1)
                     ? `$${activeSignal.tp1.toFixed(priceDigits)}`
@@ -1405,18 +1393,10 @@ export function SessionBotView({
                 </div>
               </div>
               <div className="bg-[#0B0F17]/70 border border-white/8 rounded p-2.5">
-                <div className="text-[11px] text-slate-400">TP2 (1:{emaCfg.tp2Rr})</div>
+                <div className="text-[11px] text-slate-400">TP2 (1:{emaCfg.tp2Rr} Final)</div>
                 <div className="mt-1 font-mono tabular-nums text-sm font-bold text-[#E5B85C]">
                   {typeof activeSignal.tp2 === 'number' && Number.isFinite(activeSignal.tp2)
                     ? `$${activeSignal.tp2.toFixed(priceDigits)}`
-                    : '—'}
-                </div>
-              </div>
-              <div className="bg-[#0B0F17]/70 border border-white/8 rounded p-2.5">
-                <div className="text-[11px] text-slate-400">TP3 (1:{emaCfg.tp3Rr})</div>
-                <div className="mt-1 font-mono tabular-nums text-sm font-bold text-sky-300">
-                  {typeof activeSignal.tp3 === 'number' && Number.isFinite(activeSignal.tp3)
-                    ? `$${activeSignal.tp3.toFixed(priceDigits)}`
                     : '—'}
                 </div>
               </div>
@@ -1788,7 +1768,7 @@ export function SessionBotView({
         </div>
       )}
 
-      {/* Strategy Chart (M5/M15 EMA Overlays + SMC + TP1/TP2/TP3) */}
+      {/* Strategy Chart (M5/M15 EMA Overlays + SMC + TP1/TP2) */}
       <M15StrategyChart
         symbol={snapshot.config.symbol || emaCfg.xauusdSymbol || 'GOLD'}
         priceDigits={priceDigits}
