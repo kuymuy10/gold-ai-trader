@@ -30,7 +30,7 @@ const VARIANT_OPTIONS: Array<{
   {
     id: 'ECN_RAW',
     label: 'ECN / Raw / Zero / Pro (USD)',
-    sublabel: '1.00 lot = 100 oz · Tight spread + commission/lot',
+    sublabel: '1.00 lot = 100 oz · Direct market pricing + commission/lot',
   },
 ];
 

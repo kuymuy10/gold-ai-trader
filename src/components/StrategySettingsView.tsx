@@ -17,7 +17,6 @@ import type {
   ConnectionSnapshot,
   DaySessionLevels,
   EmaStochasticProConfig,
-  SpreadSensitivity,
   StrategySettings,
   TradingMode,
   UsdNewsEvent,
@@ -782,57 +781,6 @@ export function StrategySettingsView({
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <label className="block text-xs">
-                <span className="text-slate-400">Max Spread Ceiling (Pts)</span>
-                <input
-                  type="number"
-                  min="10"
-                  max="500"
-                  value={emaPro.maxSpreadPips}
-                  onChange={(e) => handleEmaNumChange('maxSpreadPips', e.target.value)}
-                  className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono text-xs focus:outline-none focus:border-[#D4A853]"
-                />
-              </label>
-              <label className="block text-xs">
-                <span className="text-slate-400">Spread Sensitivity</span>
-                <select
-                  value={emaPro.spreadSensitivity}
-                  onChange={(e) =>
-                    handleEmaField('spreadSensitivity', e.target.value as SpreadSensitivity)
-                  }
-                  className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono text-xs focus:outline-none focus:border-[#D4A853]"
-                >
-                  <option value="CONSERVATIVE">CONSERVATIVE</option>
-                  <option value="BALANCED">BALANCED</option>
-                  <option value="AGGRESSIVE">AGGRESSIVE</option>
-                </select>
-              </label>
-              <label className="block text-xs">
-                <span className="text-slate-400">Min Net R:R (After Costs)</span>
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0.8"
-                  max="5.0"
-                  value={emaPro.minNetRewardRisk}
-                  onChange={(e) => handleEmaNumChange('minNetRewardRisk', e.target.value)}
-                  className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono text-xs focus:outline-none focus:border-[#D4A853]"
-                />
-              </label>
-              <label className="block text-xs">
-                <span className="text-slate-400">Max Quote Age (s)</span>
-                <input
-                  type="number"
-                  min="2"
-                  max="120"
-                  value={emaPro.maxQuoteAgeSeconds}
-                  onChange={(e) => handleEmaNumChange('maxQuoteAgeSeconds', e.target.value)}
-                  className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono text-xs focus:outline-none focus:border-[#D4A853]"
-                />
-              </label>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <label className="block text-xs">
                 <span className="text-slate-400">Commission ($/Lot)</span>
                 <input
                   type="number"
@@ -880,16 +828,7 @@ export function StrategySettingsView({
               </label>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 pt-1">
-              <label className="flex items-center justify-between gap-2 px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-[11px] text-slate-200 cursor-pointer">
-                <span>Allow HIGH Spread (Strong)</span>
-                <input
-                  type="checkbox"
-                  checked={emaPro.allowHighSpreadTrades}
-                  onChange={(e) => handleEmaField('allowHighSpreadTrades', e.target.checked)}
-                  className="accent-[#D4A853]"
-                />
-              </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
               <label className="flex items-center justify-between gap-2 px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-[11px] text-slate-200 cursor-pointer">
                 <span>Partial Profit</span>
                 <input
@@ -1088,7 +1027,7 @@ export function StrategySettingsView({
                 Gemini AI Trade Confirmation Gate (Threshold {emaPro.aiConfidenceThreshold}%)
               </div>
               <div className="text-[11px] text-slate-400 mt-0.5">
-                Independent AI gate audits all 14 EMA, Stochastic, SMC, volatility, spread, news, and R:R conditions before approval. Never overrides hard risk limits.
+                Independent AI gate audits all EMA, Stochastic, SMC, volatility, timeframe/news, and R:R conditions before approval. Never overrides hard risk limits.
               </div>
             </div>
             <label className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-xs text-slate-100 cursor-pointer shrink-0">

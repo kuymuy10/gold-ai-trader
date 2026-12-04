@@ -30,7 +30,6 @@ import type {
   MasterConfigSyncBundle,
   MoMoConfig,
   PlanPricing,
-  SpreadSensitivity,
   UserSyncBundle,
 } from '../types/connectivity';
 import { TopNavBar, type TopNavSection } from './TopNavBar';
@@ -113,18 +112,6 @@ export function AdminDashboard({
   const [quarterlyUsd, setQuarterlyUsd] = useState(45);
   const [newAdminPassword, setNewAdminPassword] = useState('');
 
-  // Dynamic Spread Policy (Admin Configurable)
-  const [maxSpreadPoints, setMaxSpreadPoints] = useState(80);
-  const [spreadSensitivity, setSpreadSensitivity] = useState<SpreadSensitivity>('BALANCED');
-  const [allowHighSpreadTrades, setAllowHighSpreadTrades] = useState(false);
-  const [spreadCommissionPerLot, setSpreadCommissionPerLot] = useState(0);
-  const [spreadSlippagePoints, setSpreadSlippagePoints] = useState(5);
-  const [spreadMaxQuoteAgeSeconds, setSpreadMaxQuoteAgeSeconds] = useState(15);
-  const [spreadMinNetRr, setSpreadMinNetRr] = useState(1.6);
-  const [spreadDefaultSymbol, setSpreadDefaultSymbol] = useState('XAUUSD');
-  const [spreadDefaultDigits, setSpreadDefaultDigits] = useState(2);
-  const [spreadDefaultPointSize, setSpreadDefaultPointSize] = useState(0.01);
-
   // Admin Forgot PIN (on /admin login) & Subscriber PIN Reset Modal state
   const [showAdminResetPin, setShowAdminResetPin] = useState(false);
   const [adminResetNewPin, setAdminResetNewPin] = useState('');
@@ -158,18 +145,6 @@ export function AdminDashboard({
     setMonthlyUsd(d.plans.monthly.usd);
     setQuarterlyKwacha(d.plans.quarterly.kwacha);
     setQuarterlyUsd(d.plans.quarterly.usd);
-    if (d.spreadPolicy) {
-      setMaxSpreadPoints(d.spreadPolicy.maxSpreadPoints);
-      setSpreadSensitivity(d.spreadPolicy.spreadSensitivity);
-      setAllowHighSpreadTrades(d.spreadPolicy.allowHighSpreadTrades);
-      setSpreadCommissionPerLot(d.spreadPolicy.commissionPerLot);
-      setSpreadSlippagePoints(d.spreadPolicy.estimatedSlippagePoints);
-      setSpreadMaxQuoteAgeSeconds(d.spreadPolicy.maxQuoteAgeSeconds);
-      setSpreadMinNetRr(d.spreadPolicy.minNetRewardRisk);
-      setSpreadDefaultSymbol(d.spreadPolicy.defaultSymbol);
-      setSpreadDefaultDigits(d.spreadPolicy.defaultDigits);
-      setSpreadDefaultPointSize(d.spreadPolicy.defaultPointSize);
-    }
   };
 
   const fetchDashboard = useCallback(async () => {
@@ -549,23 +524,6 @@ export function AdminDashboard({
       setNotice('Plan prices (ZMW and USD) must all be valid positive numbers.');
       return;
     }
-    const spreadNums = [
-      Number(maxSpreadPoints),
-      Number(spreadMaxQuoteAgeSeconds),
-      Number(spreadMinNetRr),
-      Number(spreadDefaultDigits),
-      Number(spreadDefaultPointSize),
-    ];
-    if (
-      spreadNums.some((v) => !Number.isFinite(v) || v <= 0) ||
-      !Number.isFinite(Number(spreadCommissionPerLot)) ||
-      Number(spreadCommissionPerLot) < 0 ||
-      !Number.isFinite(Number(spreadSlippagePoints)) ||
-      Number(spreadSlippagePoints) < 0
-    ) {
-      setNotice('Spread policy numeric settings must be valid finite numbers.');
-      return;
-    }
 
     setActionBusy(true);
     try {
@@ -589,18 +547,6 @@ export function AdminDashboard({
             weekly: { label: 'Weekly', kwacha: Number(weeklyKwacha), usd: Number(weeklyUsd), days: 7 },
             monthly: { label: 'Monthly', kwacha: Number(monthlyKwacha), usd: Number(monthlyUsd), days: 30 },
             quarterly: { label: 'Quarterly', kwacha: Number(quarterlyKwacha), usd: Number(quarterlyUsd), days: 90 },
-          },
-          spreadPolicy: {
-            maxSpreadPoints: Number(maxSpreadPoints),
-            spreadSensitivity,
-            allowHighSpreadTrades,
-            commissionPerLot: Number(spreadCommissionPerLot),
-            estimatedSlippagePoints: Number(spreadSlippagePoints),
-            maxQuoteAgeSeconds: Number(spreadMaxQuoteAgeSeconds),
-            minNetRewardRisk: Number(spreadMinNetRr),
-            defaultSymbol: spreadDefaultSymbol.trim() || 'XAUUSD',
-            defaultDigits: Number(spreadDefaultDigits),
-            defaultPointSize: Number(spreadDefaultPointSize),
           },
         }),
       });
@@ -1607,171 +1553,15 @@ export function AdminDashboard({
               </label>
             </div>
 
-            {/* Dynamic Spread Filter Policy (All-Session MT5 Control) */}
-            <div className="lg:col-span-2 border border-[#D4A853]/30 bg-[#111722] rounded-lg p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/8 pb-3">
-                <div>
-                  <h2 className="text-sm font-semibold text-[#E5B85C]">
-                    Dynamic Spread Filter Policy (All-Session MT5)
-                  </h2>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Replaces fixed 45-point cap with live MT5 Bid/Ask classification, percentile thresholds, and cost-adjusted Net R:R enforcement. AI cannot override hard spread or quote-freshness blocks.
-                  </p>
-                </div>
-                {dashboard.liveSpreadEvaluation && (
-                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
-                    <span
-                      className={`px-2 py-0.5 rounded border font-bold ${
-                        !dashboard.liveSpreadEvaluation.dataAvailable ||
-                        dashboard.liveSpreadEvaluation.classification === 'ABNORMAL' ||
-                        dashboard.liveSpreadEvaluation.classification === 'EXCESSIVE'
-                          ? 'border-red-500/45 bg-red-500/15 text-red-200'
-                          : dashboard.liveSpreadEvaluation.classification === 'HIGH'
-                            ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
-                            : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                      }`}
-                    >
-                      {dashboard.liveSpreadEvaluation.classification}
-                    </span>
-                    <span className="text-slate-300">
-                      {dashboard.liveSpreadEvaluation.spreadPoints != null
-                        ? `${dashboard.liveSpreadEvaluation.spreadPoints.toFixed(1)} pts`
-                        : 'DATA UNAVAILABLE'}{' '}
-                      ({dashboard.liveSpreadEvaluation.symbol} · {dashboard.liveSpreadEvaluation.digits}d)
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
-                <label className="block">
-                  <span className="text-slate-400">Max Acceptable Spread (Pts)</span>
-                  <input
-                    type="number"
-                    min="10"
-                    max="500"
-                    value={maxSpreadPoints}
-                    onChange={(e) => setMaxSpreadPoints(Number(e.target.value))}
-                    className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono"
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-slate-400">Filter Sensitivity</span>
-                  <select
-                    value={spreadSensitivity}
-                    onChange={(e) => setSpreadSensitivity(e.target.value as SpreadSensitivity)}
-                    className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono"
-                  >
-                    <option value="CONSERVATIVE">CONSERVATIVE</option>
-                    <option value="BALANCED">BALANCED</option>
-                    <option value="AGGRESSIVE">AGGRESSIVE</option>
-                  </select>
-                </label>
-                <label className="block">
-                  <span className="text-slate-400">Min Net R:R After Costs</span>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0.8"
-                    max="5.0"
-                    value={spreadMinNetRr}
-                    onChange={(e) => setSpreadMinNetRr(Number(e.target.value))}
-                    className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono"
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-slate-400">Commission ($/Lot)</span>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0"
-                    max="50"
-                    value={spreadCommissionPerLot}
-                    onChange={(e) => setSpreadCommissionPerLot(Number(e.target.value))}
-                    className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono"
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-slate-400">Est. Slippage (Pts)</span>
-                  <input
-                    type="number"
-                    min="0"
-                    max="50"
-                    value={spreadSlippagePoints}
-                    onChange={(e) => setSpreadSlippagePoints(Number(e.target.value))}
-                    className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono"
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-slate-400">Max Quote Age (s)</span>
-                  <input
-                    type="number"
-                    min="2"
-                    max="120"
-                    value={spreadMaxQuoteAgeSeconds}
-                    onChange={(e) => setSpreadMaxQuoteAgeSeconds(Number(e.target.value))}
-                    className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono"
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-slate-400">XM Gold Symbol</span>
-                  <input
-                    type="text"
-                    value={spreadDefaultSymbol}
-                    onChange={(e) => setSpreadDefaultSymbol(e.target.value.toUpperCase())}
-                    className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono"
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-slate-400">Digits (2 or 3)</span>
-                  <input
-                    type="number"
-                    min="1"
-                    max="5"
-                    value={spreadDefaultDigits}
-                    onChange={(e) => {
-                      const d = Math.max(1, Math.min(5, Number(e.target.value) || 2));
-                      setSpreadDefaultDigits(d);
-                      setSpreadDefaultPointSize(Number(Math.pow(10, -d).toFixed(d)));
-                    }}
-                    className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono"
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-slate-400">Point Size</span>
-                  <input
-                    type="number"
-                    step="0.001"
-                    min="0.0001"
-                    max="1"
-                    value={spreadDefaultPointSize}
-                    onChange={(e) => setSpreadDefaultPointSize(Number(e.target.value))}
-                    className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono"
-                  />
-                </label>
-                <div className="flex items-end">
-                  <label className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-200 cursor-pointer">
-                    <span>Allow HIGH Spread</span>
-                    <input
-                      type="checkbox"
-                      checked={allowHighSpreadTrades}
-                      onChange={(e) => setAllowHighSpreadTrades(e.target.checked)}
-                      className="accent-[#D4A853]"
-                    />
-                  </label>
-                </div>
-              </div>
-
-              <div className="flex justify-end pt-1">
-                <button
-                  type="submit"
-                  disabled={actionBusy}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-[#D4A853] text-[#0B0F17] text-xs font-semibold hover:bg-[#E0B866] disabled:opacity-50"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  Save Admin &amp; Spread Policy
-                </button>
-              </div>
+            <div className="lg:col-span-2 flex justify-end">
+              <button
+                type="submit"
+                disabled={actionBusy}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-[#D4A853] text-[#0B0F17] text-xs font-semibold hover:bg-[#E0B866] disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Save Admin Configuration
+              </button>
             </div>
           </form>
         )}

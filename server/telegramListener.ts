@@ -69,7 +69,11 @@ export function registerTelegramHooks(hooks: TelegramHookCallbacks): void {
 function getEnvTelegramDefaults() {
   const apiId = (process.env.TELEGRAM_API_ID || '').trim();
   const apiHash = (process.env.TELEGRAM_API_HASH || '').trim();
-  const phoneNumber = (process.env.TELEGRAM_PHONE_NUMBER || '').trim();
+  const phoneNumber = (
+    process.env.TELEGRAM_PHONE_NUMBER ||
+    process.env.TELEGRAM_PHONE ||
+    ''
+  ).trim();
   const channelTarget = (process.env.TELEGRAM_CHANNEL || '').trim();
   const sessionString = (process.env.TELEGRAM_SESSION_STRING || '').trim();
   return {

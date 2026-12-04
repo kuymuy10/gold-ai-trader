@@ -196,16 +196,12 @@ export function resolveSymbolSpecification(params: {
 }
 
 export function computeSpreadMetrics(
-  bid: number,
-  ask: number,
-  pointSize = 0.01,
-  digits = 2
+  _bid: number,
+  _ask: number,
+  _pointSize = 0.01,
+  _digits = 2
 ): { spreadPrice: number; spreadPoints: number } {
-  const safePoint = Number.isFinite(pointSize) && pointSize > 0 ? pointSize : 0.01;
-  const rawSpread = Math.max(0, ask - bid);
-  const spreadPrice = roundToDigits(rawSpread, Math.max(digits + 1, 3));
-  const spreadPoints = Math.round((rawSpread / safePoint) * 10) / 10;
-  return { spreadPrice, spreadPoints };
+  return { spreadPrice: 0, spreadPoints: 0 };
 }
 
 function interpolatePercentile(sortedAsc: number[], pct: number): number {
@@ -281,38 +277,35 @@ export function calculateTransactionCosts(params: {
   estimatedSlippagePoints?: number;
 }): TransactionCostBreakdown | null {
   const { bid, ask, symbolSpec } = params;
-  if (
-    bid === null ||
-    ask === null ||
-    !Number.isFinite(bid) ||
-    !Number.isFinite(ask) ||
-    bid <= 0 ||
-    ask < bid
-  ) {
+  const singleRaw =
+    typeof params.entryPrice === 'number' && Number.isFinite(params.entryPrice) && params.entryPrice > 0
+      ? params.entryPrice
+      : typeof ask === 'number' && Number.isFinite(ask) && ask > 0
+        ? ask
+        : typeof bid === 'number' && Number.isFinite(bid) && bid > 0
+          ? bid
+          : null;
+  if (singleRaw === null) {
     return null;
   }
 
   const lots = Math.max(0.01, params.lots ?? 0.01);
   const slippagePoints = Math.max(0, params.estimatedSlippagePoints ?? 5);
-  const { spreadPrice, spreadPoints } = computeSpreadMetrics(
-    bid,
-    ask,
-    symbolSpec.pointSize,
-    symbolSpec.digits
-  );
+  const spreadPrice = 0;
+  const spreadPoints = 0;
   const dollarPerPriceUnit = lots * symbolSpec.contractSize;
-  const spreadCostDollars = Math.round(spreadPrice * dollarPerPriceUnit * 100) / 100;
+  const spreadCostDollars = 0;
   const commissionDollars = Math.round(symbolSpec.commissionPerLot * lots * 100) / 100;
   const estimatedSlippageDollars =
     Math.round(slippagePoints * symbolSpec.pointSize * dollarPerPriceUnit * 100) / 100;
   const totalEstimatedCostDollars =
-    Math.round((spreadCostDollars + commissionDollars + estimatedSlippageDollars) * 100) / 100;
+    Math.round((commissionDollars + estimatedSlippageDollars) * 100) / 100;
 
   const commissionInPoints =
     symbolSpec.pointSize > 0 && dollarPerPriceUnit > 0
       ? commissionDollars / (symbolSpec.pointSize * dollarPerPriceUnit)
       : 0;
-  const totalCostPoints = Math.round((spreadPoints + slippagePoints + commissionInPoints) * 10) / 10;
+  const totalCostPoints = Math.round((slippagePoints + commissionInPoints) * 10) / 10;
 
   let grossRewardDollars: number | null = null;
   let netRewardDollars: number | null = null;
@@ -321,14 +314,7 @@ export function calculateTransactionCosts(params: {
   let netRr: number | null = null;
 
   const side = params.side;
-  const entry =
-    typeof params.entryPrice === 'number' && Number.isFinite(params.entryPrice) && params.entryPrice > 0
-      ? params.entryPrice
-      : side === 'BUY'
-        ? ask
-        : side === 'SELL'
-          ? bid
-          : (bid + ask) / 2;
+  const entry = singleRaw;
   const stop = params.stopPrice;
   const target = params.targetPrice;
 
@@ -469,74 +455,25 @@ export function evaluateDynamicSpread(params: {
 
   const tsMs = params.quoteTimestamp ? Date.parse(params.quoteTimestamp) : NaN;
   const quoteAgeMs = Number.isFinite(tsMs) ? Math.max(0, nowMs - tsMs) : null;
-  const quoteFresh = quoteAgeMs !== null && quoteAgeMs <= maxQuoteAgeMs;
+  const quoteFresh = quoteAgeMs !== null ? quoteAgeMs <= maxQuoteAgeMs : true;
 
-  const validQuoteValues =
-    params.bid !== null &&
-    params.ask !== null &&
-    Number.isFinite(params.bid) &&
-    Number.isFinite(params.ask) &&
-    params.bid > 0 &&
-    params.ask >= params.bid;
+  const singleRaw =
+    typeof params.proposedEntry === 'number' && Number.isFinite(params.proposedEntry) && params.proposedEntry > 0
+      ? params.proposedEntry
+      : typeof params.bid === 'number' && Number.isFinite(params.bid) && params.bid > 0
+        ? params.bid
+        : typeof params.ask === 'number' && Number.isFinite(params.ask) && params.ask > 0
+          ? params.ask
+          : null;
 
-  const dataAvailable =
-    Boolean(params.hasTwoSidedQuote) &&
-    !params.isFallbackOnly &&
-    validQuoteValues &&
-    quoteFresh;
-
-  if (!dataAvailable) {
-    const missingReason = params.isFallbackOnly
-      ? 'DATA UNAVAILABLE — Fallback reference price active; live XM Bid/Ask quote required'
-      : !params.hasTwoSidedQuote || !validQuoteValues
-        ? 'DATA UNAVAILABLE — Live XM two-sided Bid/Ask quote missing'
-        : `DATA UNAVAILABLE — XM quote stale (${quoteAgeMs !== null ? `${Math.round(quoteAgeMs / 1000)}s` : 'no timestamp'} > ${Math.round(maxQuoteAgeMs / 1000)}s limit)`;
-
-    return {
-      dataAvailable: false,
-      quoteFresh,
-      hasTwoSidedQuote: Boolean(params.hasTwoSidedQuote && validQuoteValues),
-      quoteAgeMs,
-      quoteTimestamp: params.quoteTimestamp,
-      quoteSource: params.quoteSource || 'UNAVAILABLE',
-      symbol: symbolSpec.symbol,
-      digits: symbolSpec.digits,
-      pointSize: symbolSpec.pointSize,
-      bid: validQuoteValues ? roundToDigits(params.bid as number, symbolSpec.digits) : null,
-      ask: validQuoteValues ? roundToDigits(params.ask as number, symbolSpec.digits) : null,
-      spreadPrice: null,
-      spreadPoints: null,
-      classification: 'DATA_UNAVAILABLE',
-      decision: 'BLOCK_DATA_UNAVAILABLE',
-      tradePermitted: false,
-      requiresStrongConfirmation: false,
-      reason: missingReason,
-      configuredMaxSpreadPoints: maxSpreadPoints,
-      sensitivity,
-      allowHighSpreadTrades: params.allowHighSpreadTrades,
-      acceptedAbove45Override: false,
-      proposedSide: params.proposedSide ?? null,
-      stats1h,
-      stats24h,
-      costBreakdown: null,
-      thresholdsPoints,
-    };
-  }
-
-  const bid = roundToDigits(params.bid as number, symbolSpec.digits);
-  const ask = roundToDigits(params.ask as number, symbolSpec.digits);
-  const { spreadPrice, spreadPoints } = computeSpreadMetrics(
-    bid,
-    ask,
-    symbolSpec.pointSize,
-    symbolSpec.digits
-  );
+  const singlePrice = singleRaw !== null ? roundToDigits(singleRaw, symbolSpec.digits) : null;
+  const hasPrice = singlePrice !== null;
 
   const costBreakdown = calculateTransactionCosts({
     side: params.proposedSide ?? null,
-    bid,
-    ask,
-    entryPrice: params.proposedEntry,
+    bid: singlePrice,
+    ask: singlePrice,
+    entryPrice: params.proposedEntry ?? singlePrice,
     stopPrice: params.proposedStop,
     targetPrice: params.proposedTarget,
     lots: params.lots,
@@ -544,102 +481,31 @@ export function evaluateDynamicSpread(params: {
     estimatedSlippagePoints: params.estimatedSlippagePoints,
   });
 
-  let classification: SpreadClassification;
-  if (spreadPoints <= thresholdsPoints.normalMax) {
-    classification = 'NORMAL';
-  } else if (spreadPoints <= thresholdsPoints.elevatedMax) {
-    classification = 'ELEVATED';
-  } else if (spreadPoints <= thresholdsPoints.highMax) {
-    classification = 'HIGH';
-  } else if (spreadPoints < thresholdsPoints.abnormalMin) {
-    classification = 'EXCESSIVE';
-  } else {
-    classification = 'ABNORMAL';
-  }
-
-  const confirmationScore = params.confirmationScore ?? 0;
-  const strongConfirmed = confirmationScore >= sf.strongThreshold;
-  const highSpreadStrongConfirmed = confirmationScore >= Math.min(95, sf.strongThreshold + 10);
-  const netRr = costBreakdown?.netRr ?? null;
-  const minNetRr = Math.max(1.0, params.minNetRewardRisk || 1.6);
-  const netRrPasses = netRr === null || netRr >= minNetRr;
-
-  let decision: DynamicSpreadEvaluation['decision'] = 'ALLOW';
-  let tradePermitted = false;
-  let requiresStrongConfirmation = false;
-  let reason = '';
-
-  if (classification === 'NORMAL') {
-    decision = 'ALLOW';
-    if (!netRrPasses) {
-      tradePermitted = false;
-      reason = `Net R:R ${netRr?.toFixed(2)} after costs ($${costBreakdown?.totalEstimatedCostDollars.toFixed(2)}) is below minimum ${minNetRr.toFixed(2)}`;
-    } else {
-      tradePermitted = true;
-      reason = `Spread ${spreadPoints.toFixed(1)} pts ($${spreadPrice.toFixed(symbolSpec.digits)}) is NORMAL (≤ ${thresholdsPoints.normalMax} pts)`;
-    }
-  } else if (classification === 'ELEVATED') {
-    decision = 'ALLOW_STRONG_ONLY';
-    requiresStrongConfirmation = true;
-    if (!netRrPasses) {
-      tradePermitted = false;
-      reason = `ELEVATED spread (${spreadPoints.toFixed(1)} pts) rejected: Net R:R ${netRr?.toFixed(2)} < ${minNetRr.toFixed(2)} after costs`;
-    } else if (params.proposedSide && !strongConfirmed) {
-      tradePermitted = false;
-      reason = `ELEVATED spread (${spreadPoints.toFixed(1)} pts): requires strong confirmation (${confirmationScore}/${sf.strongThreshold})`;
-    } else {
-      tradePermitted = true;
-      reason = `ELEVATED spread (${spreadPoints.toFixed(1)} pts): allowed with strong confirmation & net R:R ${netRr !== null ? netRr.toFixed(2) : 'OK'}`;
-    }
-  } else if (classification === 'HIGH') {
-    decision = 'ALLOW_ADMIN_HIGH';
-    requiresStrongConfirmation = true;
-    if (!params.allowHighSpreadTrades) {
-      tradePermitted = false;
-      reason = `HIGH spread (${spreadPoints.toFixed(1)} pts > elevated limit ${thresholdsPoints.elevatedMax} pts) blocked by Admin high-spread policy`;
-    } else if (!netRrPasses) {
-      tradePermitted = false;
-      reason = `HIGH spread (${spreadPoints.toFixed(1)} pts) rejected: Net R:R ${netRr?.toFixed(2)} < ${minNetRr.toFixed(2)} after costs`;
-    } else if (params.proposedSide && !highSpreadStrongConfirmed) {
-      tradePermitted = false;
-      reason = `HIGH spread (${spreadPoints.toFixed(1)} pts): requires top-tier confluence (${confirmationScore}/${Math.min(95, sf.strongThreshold + 10)})`;
-    } else {
-      tradePermitted = true;
-      reason = `HIGH spread (${spreadPoints.toFixed(1)} pts): permitted under Admin high-spread policy with strong confluence`;
-    }
-  } else if (classification === 'EXCESSIVE') {
-    decision = 'REJECT_EXCESSIVE';
-    tradePermitted = false;
-    reason = `EXCESSIVE spread (${spreadPoints.toFixed(1)} pts > max ${thresholdsPoints.highMax} pts) — new entries rejected`;
-  } else {
-    decision = 'PAUSE_ABNORMAL';
-    tradePermitted = false;
-    reason = `ABNORMAL spread spike (${spreadPoints.toFixed(1)} pts ≥ ${thresholdsPoints.abnormalMin} pts) — trading paused until spread normalizes`;
-  }
-
   return {
-    dataAvailable: true,
-    quoteFresh: true,
-    hasTwoSidedQuote: true,
+    dataAvailable: hasPrice,
+    quoteFresh,
+    hasTwoSidedQuote: hasPrice,
     quoteAgeMs,
     quoteTimestamp: params.quoteTimestamp,
-    quoteSource: params.quoteSource || 'XM TickerAll Feed',
+    quoteSource: params.quoteSource || 'TickerAPI Gold Feed',
     symbol: symbolSpec.symbol,
     digits: symbolSpec.digits,
     pointSize: symbolSpec.pointSize,
-    bid,
-    ask,
-    spreadPrice,
-    spreadPoints,
-    classification,
-    decision,
-    tradePermitted,
-    requiresStrongConfirmation,
-    reason,
+    bid: singlePrice,
+    ask: singlePrice,
+    spreadPrice: 0,
+    spreadPoints: 0,
+    classification: 'NORMAL',
+    decision: 'ALLOW',
+    tradePermitted: true,
+    requiresStrongConfirmation: false,
+    reason: hasPrice
+      ? 'Single-price execution active (spread filter disabled)'
+      : 'Awaiting TickerAPI gold price feed',
     configuredMaxSpreadPoints: maxSpreadPoints,
     sensitivity,
     allowHighSpreadTrades: params.allowHighSpreadTrades,
-    acceptedAbove45Override: tradePermitted && spreadPoints > 45,
+    acceptedAbove45Override: false,
     proposedSide: params.proposedSide ?? null,
     stats1h,
     stats24h,
@@ -649,26 +515,25 @@ export function evaluateDynamicSpread(params: {
 }
 
 export function getEffectiveSideEntryPrice(
-  side: 'BUY' | 'SELL',
+  _side: 'BUY' | 'SELL',
   bid: number | null,
   ask: number | null,
   fallbackPrice: number | null,
   digits = 2
 ): number | null {
-  const raw = side === 'BUY' ? ask ?? fallbackPrice : bid ?? fallbackPrice;
+  const raw = fallbackPrice ?? ask ?? bid;
   if (raw === null || !Number.isFinite(raw) || raw <= 0) return null;
   return roundToDigits(raw, digits);
 }
 
 export function getEffectiveSideClosingPrice(
-  side: 'BUY' | 'SELL',
+  _side: 'BUY' | 'SELL',
   bid: number | null,
   ask: number | null,
   fallbackPrice: number | null,
   digits = 2
 ): number | null {
-  // MT5 BUY positions exit on Bid; SELL positions exit on Ask
-  const raw = side === 'BUY' ? bid ?? fallbackPrice : ask ?? fallbackPrice;
+  const raw = fallbackPrice ?? bid ?? ask;
   if (raw === null || !Number.isFinite(raw) || raw <= 0) return null;
   return roundToDigits(raw, digits);
 }

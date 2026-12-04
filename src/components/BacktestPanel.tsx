@@ -412,7 +412,7 @@ export function BacktestPanel({
           </span>
           {summary?.assumptions && (
             <span className="text-slate-400">
-              Spread {summary.assumptions.spreadPips}p · Slip {summary.assumptions.slippagePips}p · Comm ${summary.assumptions.commissionPerLot}/lot
+              Single-Price · Slip {summary.assumptions.slippagePips}p · Comm ${summary.assumptions.commissionPerLot}/lot
             </span>
           )}
           <span className={masterFeedLive ? 'text-emerald-400' : 'text-amber-300'}>
@@ -553,95 +553,6 @@ export function BacktestPanel({
                   </div>
                 </div>
               ))}
-            </div>
-          )}
-
-          {/* Legacy Rigid 45-Point vs All-Session Dynamic Spread Filter Comparison */}
-          {summary.spreadComparison && (
-            <div className="border border-[#D4A853]/30 bg-[#0B0F17] rounded-lg p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/8 pb-2.5">
-                <div>
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#E5B85C]">
-                    Spread Filter Comparison: Legacy Rigid 45-Point vs All-Session Dynamic
-                  </h3>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    {summary.spreadComparison.disclaimer}
-                  </p>
-                </div>
-                <span className="px-2 py-0.5 rounded border border-white/12 bg-[#111722] text-[10px] font-mono text-slate-300">
-                  {summary.spreadComparison.dataMode}
-                </span>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs font-mono tabular-nums">
-                  <thead>
-                    <tr className="text-left text-slate-400 border-b border-white/8">
-                      <th className="py-2 pr-3 font-sans">Filter Model</th>
-                      <th className="py-2 pr-3 text-right">Signals</th>
-                      <th className="py-2 pr-3 text-right">Rejected (Spread)</th>
-                      <th className="py-2 pr-3 text-right">Accepted</th>
-                      <th className="py-2 pr-3 text-right">&gt;45p Saved</th>
-                      <th className="py-2 pr-3 text-right">Win %</th>
-                      <th className="py-2 pr-3 text-right">Net Profit</th>
-                      <th className="py-2 pr-3 text-right">Total Costs</th>
-                      <th className="py-2 pr-3 text-right">Max DD</th>
-                      <th className="py-2 pr-3 text-right">PF</th>
-                      <th className="py-2 text-right">Avg Entry Spr</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-white/6">
-                    {[summary.spreadComparison.legacyRigid45, summary.spreadComparison.dynamicAllSession].map(
-                      (row, idx) => (
-                        <tr
-                          key={row.label}
-                          className={idx === 1 ? 'bg-emerald-950/15' : 'bg-transparent'}
-                        >
-                          <td className="py-2.5 pr-3 font-sans font-semibold text-slate-100 whitespace-nowrap">
-                            {row.label}
-                          </td>
-                          <td className="py-2.5 pr-3 text-right text-slate-200">
-                            {row.qualifiedOpportunities}
-                          </td>
-                          <td className="py-2.5 pr-3 text-right text-amber-300">
-                            {row.rejectedBySpread}
-                          </td>
-                          <td className="py-2.5 pr-3 text-right font-semibold text-slate-100">
-                            {row.tradesAccepted}
-                          </td>
-                          <td className="py-2.5 pr-3 text-right text-[#E5B85C]">
-                            {row.acceptedAbove45Points}
-                          </td>
-                          <td className="py-2.5 pr-3 text-right text-slate-200">
-                            {row.winRatePct.toFixed(1)}%
-                          </td>
-                          <td
-                            className={`py-2.5 pr-3 text-right font-bold ${
-                              row.netProfitDollars >= 0 ? 'text-emerald-400' : 'text-red-400'
-                            }`}
-                          >
-                            {row.netProfitDollars >= 0
-                              ? `+$${row.netProfitDollars.toFixed(2)}`
-                              : `-$${Math.abs(row.netProfitDollars).toFixed(2)}`}
-                          </td>
-                          <td className="py-2.5 pr-3 text-right text-slate-400">
-                            ${row.totalCostsDollars.toFixed(2)}
-                          </td>
-                          <td className="py-2.5 pr-3 text-right text-amber-300">
-                            {row.maxDrawdownPct.toFixed(2)}%
-                          </td>
-                          <td className="py-2.5 pr-3 text-right text-slate-200">
-                            {row.profitFactor.toFixed(2)}
-                          </td>
-                          <td className="py-2.5 text-right text-slate-300">
-                            {row.avgSpreadAtEntryPoints.toFixed(1)}p
-                          </td>
-                        </tr>
-                      )
-                    )}
-                  </tbody>
-                </table>
-              </div>
             </div>
           )}
 

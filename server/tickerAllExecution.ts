@@ -95,75 +95,25 @@ export function validateExecutionGate(params: {
   const effectiveSymbol = signal.symbol || symbolSpec?.symbol || cfg.xauusdSymbol || 'XAUUSD';
   const isGold = isGoldLikeSymbol(effectiveSymbol);
 
-  // Fresh MT5 Bid/Ask quote, exact symbol specs & dynamic spread / net R:R mandatory pre-trade checks (Gold/XAUUSD)
-  if (isGold && latestTick) {
-    if (!latestTick.hasTwoSidedQuote || latestTick.bid <= 0 || latestTick.ask <= 0 || latestTick.ask < latestTick.bid) {
-      return {
-        allowed: false,
-        reason: 'DATA UNAVAILABLE: Valid two-sided MT5 Bid/Ask quote missing — order blocked',
-      };
-    }
-    const tickAgeSec = (nowMs - Date.parse(latestTick.receivedAt || latestTick.upstreamTimestamp)) / 1000;
-    if (!Number.isFinite(tickAgeSec) || tickAgeSec > cfg.maxQuoteAgeSeconds) {
-      return {
-        allowed: false,
-        reason: `DATA UNAVAILABLE: Quote stale (${Number.isFinite(tickAgeSec) ? Math.round(tickAgeSec) : '?'}s > ${cfg.maxQuoteAgeSeconds}s)`,
-      };
-    }
-    if (symbolSpec && symbolSpec.pointSize <= 0) {
-      return {
-        allowed: false,
-        reason: 'Symbol point size specification invalid — order blocked',
-      };
-    }
-  }
-
-  if (isGold && spreadEvaluation) {
-    if (!spreadEvaluation.dataAvailable || spreadEvaluation.classification === 'DATA_UNAVAILABLE') {
-      return {
-        allowed: false,
-        reason: spreadEvaluation.reason || 'DATA UNAVAILABLE: Two-sided XM quote missing or stale',
-      };
-    }
-    if (!spreadEvaluation.tradePermitted) {
-      return {
-        allowed: false,
-        reason: `Pre-trade spread check blocked order [${spreadEvaluation.classification}]: ${spreadEvaluation.reason}`,
-      };
-    }
-    if (
-      spreadEvaluation.costBreakdown &&
-      spreadEvaluation.costBreakdown.netRr !== null &&
-      spreadEvaluation.costBreakdown.netRr < cfg.minNetRewardRisk
-    ) {
-      return {
-        allowed: false,
-        reason: `Net R:R (${spreadEvaluation.costBreakdown.netRr.toFixed(2)}:1) after costs below minimum (${cfg.minNetRewardRisk}:1)`,
-      };
-    }
-  }
-
   const digits = isGold
     ? symbolSpec?.digits ?? latestTick?.digits ?? 2
     : inferSymbolDigits(effectiveSymbol);
-  const sideReferencePrice = isGold
-    ? latestTick && latestTick.hasTwoSidedQuote
-      ? getEffectiveSideEntryPrice(signal.action, latestTick.bid, latestTick.ask, latestMarketPrice, digits)
-      : latestMarketPrice
+  const singleReferencePrice = isGold
+    ? latestMarketPrice ?? (latestTick?.last && latestTick.last > 0 ? roundToDigits(latestTick.last, digits) : signal.entry)
     : signal.entry;
 
   if (
     isGold &&
-    sideReferencePrice !== null &&
+    singleReferencePrice !== null &&
     signal.entry !== null &&
-    Number.isFinite(sideReferencePrice)
+    Number.isFinite(singleReferencePrice)
   ) {
     const pointSize = symbolSpec?.pointSize ?? latestTick?.pointSize ?? 0.01;
     const maxDevPrice = cfg.maxEntryDeviationPips * Math.max(pointSize * 10, 0.01);
-    if (Math.abs(sideReferencePrice - signal.entry) > maxDevPrice) {
+    if (Math.abs(singleReferencePrice - signal.entry) > maxDevPrice) {
       return {
         allowed: false,
-        reason: `Side quote (${sideReferencePrice.toFixed(digits)}) drifted beyond max deviation ($${maxDevPrice.toFixed(2)}) from $${signal.entry.toFixed(digits)}`,
+        reason: `Current Gold price (${singleReferencePrice.toFixed(digits)}) moved beyond max deviation ($${maxDevPrice.toFixed(2)}) from $${signal.entry.toFixed(digits)}`,
       };
     }
   }
@@ -224,13 +174,11 @@ export async function executeTradeViaTickerAllAdapter(params: {
     return existing;
   }
 
-  // Use Ask for BUY execution and Bid for SELL execution on Gold, or signal entry on non-Gold pairs
-  const sideFillQuote = isGold
-    ? latestTick
-      ? getEffectiveSideEntryPrice(side, latestTick.bid, latestTick.ask, latestMarketPrice, digits)
-      : latestMarketPrice
+  // Use single unified price (current Gold price or signal entry) without Bid/Ask split
+  const singleFillPrice = isGold
+    ? latestMarketPrice ?? (latestTick?.last && latestTick.last > 0 ? latestTick.last : signal.entry)
     : signal.entry;
-  const requestedEntry = roundToDigits(sideFillQuote ?? signal.entry ?? 0, digits);
+  const requestedEntry = roundToDigits(singleFillPrice ?? signal.entry ?? 0, digits);
   const stop = roundToDigits(signal.stop ?? requestedEntry, digits);
   const tp1 = signal.tp1 !== null ? roundToDigits(signal.tp1, digits) : null;
   const tp2 = signal.tp2 !== null ? roundToDigits(signal.tp2, digits) : null;
@@ -526,13 +474,10 @@ export async function closeAllPositionsSafely(params: {
 
   for (const t of openTrades) {
     const closingQuote =
-      t.side === 'BUY'
-        ? bid !== null && Number.isFinite(bid) && bid > 0
-          ? bid
-          : latestMarketPrice ?? t.entry
-        : ask !== null && Number.isFinite(ask) && ask > 0
-          ? ask
-          : latestMarketPrice ?? t.entry;
+      latestMarketPrice ??
+      (bid !== null && Number.isFinite(bid) && bid > 0 ? bid : null) ??
+      (ask !== null && Number.isFinite(ask) && ask > 0 ? ask : null) ??
+      t.entry;
     const exitPx = roundToDigits(closingQuote, digits);
     lastExitPx = exitPx;
     const remainingFrac = t.tp2Hit ? 0.33 : t.tp1Hit ? 0.66 : 1.0;

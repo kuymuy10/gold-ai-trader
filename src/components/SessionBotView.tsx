@@ -172,11 +172,7 @@ export function SessionBotView({
     brokerFeedLabel = 'MT5 / TickerAll',
     lastAiApproval = null,
     pendingAiApproval = false,
-    spreadEvaluation = emaPro?.spreadEvaluation ?? null,
-    spreadRejectedCount = 0,
-    acceptedAbove45Count = 0,
     symbolSpec = emaPro?.symbolSpec ?? null,
-    latestQuote = null,
   } = bot;
 
   const strategyModule = 'EMA_STOCHASTIC_PRO' as const;
@@ -184,16 +180,7 @@ export function SessionBotView({
   const aiApproverEnabled = settings.aiApproverEnabled !== false;
   const openPositions = bot.tradeLog.filter((t) => t.status === 'OPEN');
   const priceDigits = symbolSpec?.digits ?? activeTick?.digits ?? 2;
-  const pointSize = symbolSpec?.pointSize ?? activeTick?.pointSize ?? (priceDigits === 3 ? 0.001 : 0.01);
-  const liveBid = latestQuote?.bid ?? (activeTick?.hasTwoSidedQuote !== false ? activeTick?.bid ?? null : null);
-  const liveAsk = latestQuote?.ask ?? (activeTick?.hasTwoSidedQuote !== false ? activeTick?.ask ?? null : null);
-  const quoteDataAvailable = Boolean(
-    !feedPausedReconnecting &&
-      spreadEvaluation?.dataAvailable &&
-      spreadEvaluation?.hasTwoSidedQuote &&
-      liveBid !== null &&
-      liveAsk !== null
-  );
+  const quoteDataAvailable = Boolean(!feedPausedReconnecting && livePrice !== null && livePrice > 0);
 
   const slDollars = Math.round((settings.slPips || 15) * 0.1 * 100) / 100;
 
@@ -329,7 +316,7 @@ export function SessionBotView({
 
   const handleQuickManualOrder = async (side: 'BUY' | 'SELL') => {
     if (isWeekend || !quoteDataAvailable || tradeActionBusy) return;
-    const sideEntryRaw = side === 'BUY' ? liveAsk : liveBid;
+    const sideEntryRaw = livePrice;
     if (sideEntryRaw === null || !Number.isFinite(sideEntryRaw) || sideEntryRaw <= 0) return;
     setTradeActionNotice(null);
     setTradeActionBusy(true);
@@ -380,7 +367,7 @@ export function SessionBotView({
         riskDollars: Math.round(stopDist * lotsToUse * (symbolSpec?.contractSize ?? 100) * 100) / 100,
         status: 'OPEN',
         executionMode: 'MANUAL',
-        notes: `Manual EMA STOCHASTIC PRO ${side} @ ${side === 'BUY' ? 'Ask' : 'Bid'} $${entry.toFixed(priceDigits)}`,
+        notes: `Manual EMA STOCHASTIC PRO ${side} @ $${entry.toFixed(priceDigits)}`,
         setupStatus: `EMA ${emaPro?.overallTrend ?? 'PRO'}`,
       });
       if (!result.ok) {
@@ -863,7 +850,7 @@ export function SessionBotView({
               {feedPausedReconnecting
                 ? 'Feed Paused'
                 : !quoteDataAvailable && !isWeekend
-                  ? 'DATA UNAVAILABLE'
+                  ? 'Syncing Price'
                   : feedInfo?.label ?? (snapshot.sessionInfo.tickConfirmed ? 'Feed: Live' : 'Feed Offline')}
             </span>
           </div>
@@ -872,11 +859,11 @@ export function SessionBotView({
               ? 'Reconnecting...'
               : livePrice !== null
                 ? `$${livePrice.toFixed(priceDigits)}`
-                : 'DATA UNAVAILABLE'}
+                : 'Waiting for Price'}
           </div>
           <div className="mt-1 flex items-center justify-between text-xs font-mono tabular-nums text-slate-400">
-            <span>Bid {liveBid !== null ? `$${liveBid.toFixed(priceDigits)}` : 'N/A'}</span>
-            <span>Ask {liveAsk !== null ? `$${liveAsk.toFixed(priceDigits)}` : 'N/A'}</span>
+            <span>Single Price · {symbolSpec?.symbol || emaCfg.xauusdSymbol}</span>
+            <span>{activeTick?.sourceLabel ?? 'TickerAPI Gold Feed'}</span>
           </div>
         </div>
 
@@ -1004,164 +991,6 @@ export function SessionBotView({
           </div>
         </div>
       </div>
-
-      {/* Live MT5 Spread & Quote Health Panel */}
-      <section
-        aria-label="Live Dynamic Spread Filter and Quote Health"
-        className={`border rounded-lg p-4 space-y-3 ${
-          !quoteDataAvailable || spreadEvaluation?.classification === 'ABNORMAL' || spreadEvaluation?.classification === 'EXCESSIVE'
-            ? 'border-red-500/45 bg-red-950/20'
-            : spreadEvaluation?.classification === 'HIGH'
-              ? 'border-amber-500/40 bg-amber-950/15'
-              : 'border-white/10 bg-[#111722]'
-        }`}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-2.5 border-b border-white/8">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-200">
-              All-Session Dynamic Spread Filter · {symbolSpec?.symbol || emaCfg.xauusdSymbol}
-            </span>
-            <span
-              className={`px-2 py-0.5 rounded border text-[11px] font-mono font-bold ${
-                !quoteDataAvailable || spreadEvaluation?.classification === 'DATA_UNAVAILABLE'
-                  ? 'border-red-500/50 bg-red-500/20 text-red-200'
-                  : spreadEvaluation?.classification === 'NORMAL'
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                    : spreadEvaluation?.classification === 'ELEVATED'
-                      ? 'border-sky-500/40 bg-sky-500/15 text-sky-200'
-                      : spreadEvaluation?.classification === 'HIGH'
-                        ? 'border-amber-500/45 bg-amber-500/20 text-amber-200'
-                        : 'border-red-500/50 bg-red-500/20 text-red-200'
-              }`}
-            >
-              {!quoteDataAvailable
-                ? 'DATA UNAVAILABLE'
-                : spreadEvaluation?.classification ?? 'DATA UNAVAILABLE'}
-            </span>
-            <span className="px-2 py-0.5 rounded border border-white/10 bg-[#0B0F17] text-[11px] font-mono text-slate-300">
-              {priceDigits} Digits · Point {pointSize} · {symbolSpec?.verifiedFromBroker ? 'Broker Spec' : 'Default Spec'}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums text-slate-300">
-            <span>
-              Max Ceiling: <strong className="text-[#E5B85C]">{spreadEvaluation?.configuredMaxSpreadPoints ?? emaCfg.maxSpreadPips} pts</strong> ({spreadEvaluation?.sensitivity ?? emaCfg.spreadSensitivity})
-            </span>
-            <span>
-              Source: <strong className="text-slate-100">{spreadEvaluation?.quoteSource || latestQuote?.source || 'Unavailable'}</strong>
-            </span>
-            <span>
-              Quote Time:{' '}
-              <strong className="text-slate-100">
-                {(() => {
-                  const parsedTs = spreadEvaluation?.quoteTimestamp
-                    ? Date.parse(spreadEvaluation.quoteTimestamp)
-                    : NaN;
-                  return Number.isFinite(parsedTs)
-                    ? getLusakaClock(parsedTs).timeLusaka
-                    : 'N/A';
-                })()}
-              </strong>
-              {spreadEvaluation?.quoteAgeMs != null
-                ? ` (${Math.round(spreadEvaluation.quoteAgeMs / 1000)}s old)`
-                : ''}
-            </span>
-          </div>
-        </div>
-
-        {!quoteDataAvailable && !isWeekend && (
-          <div
-            role="alert"
-            className="px-3 py-2 rounded border border-red-500/45 bg-red-950/35 text-xs text-red-200 font-medium"
-          >
-            DATA UNAVAILABLE — Live two-sided MT5 Bid/Ask quote is missing, stale, or fallback-only. Automatic and manual order submissions are safely blocked until live quotes resume.
-          </div>
-        )}
-
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs font-mono tabular-nums">
-          <div className="bg-[#0B0F17] border border-white/8 rounded px-3 py-2">
-            <div className="text-[11px] font-sans text-slate-400">Live Spread</div>
-            <div className="mt-0.5 text-sm font-bold text-[#E5B85C]">
-              {quoteDataAvailable && spreadEvaluation?.spreadPoints != null
-                ? `${spreadEvaluation.spreadPoints.toFixed(1)} pts`
-                : 'DATA UNAVAILABLE'}
-            </div>
-            <div className="text-[10px] text-slate-400">
-              {quoteDataAvailable && spreadEvaluation?.spreadPrice != null
-                ? `$${spreadEvaluation.spreadPrice.toFixed(priceDigits)} (Ask-Bid)`
-                : 'No live Ask-Bid'}
-            </div>
-          </div>
-
-          <div className="bg-[#0B0F17] border border-white/8 rounded px-3 py-2">
-            <div className="text-[11px] font-sans text-slate-400">Prev 1H Observed</div>
-            <div className="mt-0.5 text-sm font-bold text-slate-100">
-              {spreadEvaluation?.stats1h?.medianPoints != null
-                ? `Med ${spreadEvaluation.stats1h.medianPoints.toFixed(1)}p`
-                : 'Accumulating'}
-            </div>
-            <div className="text-[10px] text-slate-400">
-              {spreadEvaluation?.stats1h?.sufficientData
-                ? `p75 ${spreadEvaluation.stats1h.p75Points?.toFixed(1)} · p90 ${spreadEvaluation.stats1h.p90Points?.toFixed(1)} (${spreadEvaluation.stats1h.sampleCount})`
-                : `Samples: ${spreadEvaluation?.stats1h?.sampleCount ?? 0}/${spreadEvaluation?.stats1h?.minSamplesRequired ?? 20} (need more)`}
-            </div>
-          </div>
-
-          <div className="bg-[#0B0F17] border border-white/8 rounded px-3 py-2">
-            <div className="text-[11px] font-sans text-slate-400">Prev 24H Observed</div>
-            <div className="mt-0.5 text-sm font-bold text-slate-100">
-              {spreadEvaluation?.stats24h?.medianPoints != null
-                ? `Med ${spreadEvaluation.stats24h.medianPoints.toFixed(1)}p`
-                : 'Accumulating'}
-            </div>
-            <div className="text-[10px] text-slate-400">
-              {spreadEvaluation?.stats24h?.sufficientData
-                ? `p75 ${spreadEvaluation.stats24h.p75Points?.toFixed(1)} · p90 ${spreadEvaluation.stats24h.p90Points?.toFixed(1)} (${spreadEvaluation.stats24h.sampleCount})`
-                : `Samples: ${spreadEvaluation?.stats24h?.sampleCount ?? 0}/${spreadEvaluation?.stats24h?.minSamplesRequired ?? 60} (need more)`}
-            </div>
-          </div>
-
-          <div className="bg-[#0B0F17] border border-white/8 rounded px-3 py-2">
-            <div className="text-[11px] font-sans text-slate-400">Thresholds (Pts)</div>
-            <div className="mt-0.5 text-xs font-semibold text-slate-100">
-              N≤{spreadEvaluation?.thresholdsPoints.normalMax ?? 45} · E≤{spreadEvaluation?.thresholdsPoints.elevatedMax ?? 65}
-            </div>
-            <div className="text-[10px] text-slate-400">
-              H≤{spreadEvaluation?.thresholdsPoints.highMax ?? emaCfg.maxSpreadPips} · Abn≥{spreadEvaluation?.thresholdsPoints.abnormalMin ?? 120}
-            </div>
-          </div>
-
-          <div className="bg-[#0B0F17] border border-white/8 rounded px-3 py-2">
-            <div className="text-[11px] font-sans text-slate-400">Est. Cost &amp; Net R:R</div>
-            <div className="mt-0.5 text-xs font-semibold text-slate-100">
-              {spreadEvaluation?.costBreakdown
-                ? `$${spreadEvaluation.costBreakdown.totalEstimatedCostDollars.toFixed(2)} (${spreadEvaluation.costBreakdown.totalCostPoints.toFixed(1)}p)`
-                : 'Pending Signal'}
-            </div>
-            <div className="text-[10px] text-slate-400">
-              {activeSignal.netRrRatio != null
-                ? `Net 1:${activeSignal.netRrRatio.toFixed(2)} (Min ${emaCfg.minNetRewardRisk.toFixed(1)})`
-                : `Min Net R:R 1:${emaCfg.minNetRewardRisk.toFixed(1)}`}
-            </div>
-          </div>
-
-          <div className="bg-[#0B0F17] border border-white/8 rounded px-3 py-2">
-            <div className="text-[11px] font-sans text-slate-400">Today Filter Counters</div>
-            <div className="mt-0.5 text-xs font-semibold text-emerald-300">
-              &gt;45p Protected: {acceptedAbove45Count}
-            </div>
-            <div className="text-[10px] text-amber-300">
-              Spread Rejected: {spreadRejectedCount}
-            </div>
-          </div>
-        </div>
-
-        {spreadEvaluation?.reason && (
-          <p className="text-[11px] font-mono text-slate-300">
-            Decision ({spreadEvaluation.decision}): {spreadEvaluation.reason}
-          </p>
-        )}
-      </section>
 
       {/* Trading Performance Overview */}
       <section
@@ -1431,7 +1260,7 @@ export function SessionBotView({
           ) : (
             <p className="mt-2 text-[11px] text-slate-400">
               {aiApproverEnabled
-                ? `AI trade approval gate evaluates trend, EMA alignment, Stochastic momentum, SMC setups, ATR/spread, risk, and R:R before approving any signal (threshold ${emaCfg.aiConfidenceThreshold}%).`
+                ? `AI trade approval gate evaluates trend, EMA alignment, Stochastic momentum, SMC setups, ATR volatility, risk, and R:R before approving any signal (threshold ${emaCfg.aiConfidenceThreshold}%).`
                 : 'Gemini AI Approver is currently turned off in Settings.'}
             </p>
           )}
@@ -1647,8 +1476,8 @@ export function SessionBotView({
                 <ArrowUpRight className="w-3.5 h-3.5" />
                 {tradeActionBusy && aiApproverEnabled
                   ? 'AI Checking...'
-                  : liveAsk !== null
-                    ? `BUY @ Ask $${liveAsk.toFixed(priceDigits)}`
+                  : livePrice !== null
+                    ? `BUY @ $${livePrice.toFixed(priceDigits)}`
                     : `BUY ${emaCfg.xauusdSymbol}`}
               </button>
               <button
@@ -1660,8 +1489,8 @@ export function SessionBotView({
                 <ArrowDownRight className="w-3.5 h-3.5" />
                 {tradeActionBusy && aiApproverEnabled
                   ? 'AI Checking...'
-                  : liveBid !== null
-                    ? `SELL @ Bid $${liveBid.toFixed(priceDigits)}`
+                  : livePrice !== null
+                    ? `SELL @ $${livePrice.toFixed(priceDigits)}`
                     : `SELL ${emaCfg.xauusdSymbol}`}
               </button>
             </div>
@@ -1708,7 +1537,7 @@ export function SessionBotView({
                 EMA STOCHASTIC PRO Confirmation Matrix (4 Independent Setups)
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                H1 Direction, M15 Structure, M5 EMA9/21 Pullback, Stochastic (14,3,3) Cross, SMC Setup (M5 &amp; M15), Closed Candle, Spread/ATR &amp; Risk Checks.
+                H1 Direction, M15 Structure, M5 EMA9/21 Pullback, Stochastic (14,3,3) Cross, SMC Setup (M5 &amp; M15), Closed Candle, ATR Volatility &amp; Risk Checks.
               </p>
             </div>
             <span className="font-mono text-xs text-slate-400 whitespace-nowrap">
@@ -1773,7 +1602,7 @@ export function SessionBotView({
                 </div>
               </div>
               <span className="text-[11px] font-mono text-slate-400">
-                Spread {emaPro.spreadPips !== null ? `${emaPro.spreadPips.toFixed(1)}p` : 'N/A'} / {emaCfg.maxSpreadPips}p
+                ATR {emaPro.atrPips !== null ? `${emaPro.atrPips.toFixed(1)}p` : 'N/A'}
               </span>
             </div>
 

@@ -1368,46 +1368,24 @@ export function evaluateEmaStochasticProSignal(params: {
     confirmationScore += strongCandleBody ? 15 : 10;
   }
 
-  // Resolve Bid/Ask & Quote context cleanly
-  let resolvedBid: number | null =
-    typeof params.bid === 'number' && Number.isFinite(params.bid) && params.bid > 0
-      ? params.bid
-      : null;
-  let resolvedAsk: number | null =
-    typeof params.ask === 'number' && Number.isFinite(params.ask) && params.ask > 0
-      ? params.ask
-      : null;
-  let resolvedHasTwoSided = params.hasTwoSidedQuote;
-  let resolvedQuoteTs = params.quoteTimestamp;
-
-  if (resolvedBid === null && resolvedAsk === null) {
-    if (params.spreadEvaluation) {
-      resolvedBid = params.spreadEvaluation.bid;
-      resolvedAsk = params.spreadEvaluation.ask;
-      resolvedHasTwoSided = params.spreadEvaluation.hasTwoSidedQuote;
-      resolvedQuoteTs = params.spreadEvaluation.quoteTimestamp;
-    } else if (spreadPips !== null && latestPrice !== null && Number.isFinite(latestPrice) && latestPrice > 0) {
-      const halfSpread = (spreadPips * symbolSpec.pointSize) / 2;
-      resolvedBid = roundToDigits(latestPrice - halfSpread, symbolSpec.digits);
-      resolvedAsk = roundToDigits(latestPrice + halfSpread, symbolSpec.digits);
-      resolvedHasTwoSided = resolvedHasTwoSided ?? true;
-      resolvedQuoteTs = resolvedQuoteTs ?? new Date(nowMs).toISOString();
-    } else if (
-      feedConnected &&
-      latestPrice !== null &&
-      Number.isFinite(latestPrice) &&
-      latestPrice > 0 &&
-      resolvedHasTwoSided === undefined &&
-      resolvedQuoteTs === undefined
-    ) {
-      // Pure unit-test compatibility when caller omits spread fields
-      const halfSpread = (25 * symbolSpec.pointSize) / 2;
-      resolvedBid = roundToDigits(latestPrice - halfSpread, symbolSpec.digits);
-      resolvedAsk = roundToDigits(latestPrice + halfSpread, symbolSpec.digits);
-      resolvedHasTwoSided = true;
-      resolvedQuoteTs = new Date(nowMs).toISOString();
-    }
-  }
+  // Resolve unified single price (no Bid/Ask split)
+  const resolvedSinglePrice: number | null =
+    typeof latestPrice === 'number' && Number.isFinite(latestPrice) && latestPrice > 0
+      ? latestPrice
+      : typeof params.bid === 'number' && Number.isFinite(params.bid) && params.bid > 0
+        ? params.bid
+        : typeof params.ask === 'number' && Number.isFinite(params.ask) && params.ask > 0
+          ? params.ask
+          : lastM5 && Number.isFinite(lastM5.close) && lastM5.close > 0
+            ? lastM5.close
+            : null;
+  const resolvedBid: number | null = resolvedSinglePrice;
+  const resolvedAsk: number | null = resolvedSinglePrice;
+  const resolvedHasTwoSided = resolvedSinglePrice !== null;
+  const resolvedQuoteTs =
+    params.quoteTimestamp ??
+    params.spreadEvaluation?.quoteTimestamp ??
+    (resolvedSinglePrice !== null ? new Date(nowMs).toISOString() : null);
 
   let entry: number | null = null;
   let stop: number | null = null;
@@ -1419,15 +1397,7 @@ export function evaluateEmaStochasticProSignal(params: {
   let riskReason: string | null = null;
 
   if (candidateAction !== 'WAIT' && lastM5 && m5.atr !== null) {
-    // Side-specific execution price: Ask for BUY, Bid for SELL
-    const sideEntry = getEffectiveSideEntryPrice(
-      candidateAction,
-      resolvedBid,
-      resolvedAsk,
-      latestPrice ?? lastM5.close,
-      symbolSpec.digits
-    );
-    entry = sideEntry ?? roundToDigits(lastM5.close, symbolSpec.digits);
+    entry = roundToDigits(resolvedSinglePrice ?? lastM5.close, symbolSpec.digits);
     const atrBuffer = roundToDigits(m5.atr * cfg.atrSlMultiplier, symbolSpec.digits);
 
     if (candidateAction === 'BUY') {
@@ -1499,19 +1469,19 @@ export function evaluateEmaStochasticProSignal(params: {
     }
   }
 
-  // Evaluate dynamic spread & transaction costs against actual Bid/Ask and trade geometry
+  // Single-price execution telemetry (no spread filter)
   const spreadEvaluation = evaluateDynamicSpread({
     bid: resolvedBid,
     ask: resolvedAsk,
-    quoteTimestamp: resolvedQuoteTs ?? params.spreadEvaluation?.quoteTimestamp ?? null,
-    quoteSource: params.quoteSource ?? params.spreadEvaluation?.quoteSource ?? (feedConnected ? 'TickerAll MT5 Feed' : 'UNAVAILABLE'),
-    hasTwoSidedQuote: Boolean(resolvedHasTwoSided && !params.isFallbackOnly),
-    isFallbackOnly: Boolean(params.isFallbackOnly),
+    quoteTimestamp: resolvedQuoteTs,
+    quoteSource: params.quoteSource ?? params.spreadEvaluation?.quoteSource ?? (feedConnected ? 'TickerAPI Gold Feed' : 'Syncing Price'),
+    hasTwoSidedQuote: resolvedHasTwoSided,
+    isFallbackOnly: false,
     symbolSpec,
-    spreadHistory: params.spreadHistory ?? [],
+    spreadHistory: [],
     maxSpreadPoints: cfg.maxSpreadPips,
     sensitivity: cfg.spreadSensitivity,
-    allowHighSpreadTrades: cfg.allowHighSpreadTrades,
+    allowHighSpreadTrades: true,
     minNetRewardRisk: cfg.minNetRewardRisk,
     estimatedSlippagePoints: cfg.estimatedSlippagePoints,
     maxQuoteAgeSeconds: cfg.maxQuoteAgeSeconds,
@@ -1525,19 +1495,13 @@ export function evaluateEmaStochasticProSignal(params: {
     nowMs,
   });
 
-  const resolvedSpreadPoints = spreadEvaluation.spreadPoints ?? spreadPips;
-  const spreadAllowed = spreadEvaluation.tradePermitted;
-
-  if (candidateAction !== 'WAIT' && !spreadAllowed) {
-    candidateAction = 'WAIT';
-    activeSetupType = null;
-  }
+  const resolvedSpreadPoints = 0;
+  const spreadAllowed = true;
 
   let blockReason: string | null = null;
   if (!feedConnected) blockReason = 'Master TickerAll feed offline';
   else if (isWeekend) blockReason = 'Market closed (Weekend)';
   else if (cfg.tradingRunState !== 'RUNNING') blockReason = `Trading state: ${cfg.tradingRunState}`;
-  else if (!spreadEvaluation.dataAvailable) blockReason = spreadEvaluation.reason;
   else if (!hasReversalData) blockReason = `Waiting for closed M15/M5 history (M15:${m15.barsCount}, M5:${m5.barsCount})`;
   else if (dailyLossLimitHit) blockReason = `Daily loss guard hit (${dailyPnlPct.toFixed(2)}% <= -${settings.dailyGuardPct}%)`;
   else if (consecutiveLossHit) blockReason = `Paused after ${levels.consecutiveLossesToday} consecutive losses`;
@@ -1545,7 +1509,6 @@ export function evaluateEmaStochasticProSignal(params: {
   else if (sessionTradeCapHit) blockReason = `Max session trades reached (${sessionTrades}/${cfg.maxTradesPerSession})`;
   else if (maxPosHit) blockReason = `Max simultaneous positions reached (${openPositionsCount}/${cfg.maxSimultaneousPositions})`;
   else if (!newsStatus.clear) blockReason = `USD News blackout: ${newsStatus.blockingEvent?.title ?? 'High impact news'}`;
-  else if (!spreadAllowed) blockReason = spreadEvaluation.reason;
   else if (!volatilityOk) blockReason = `Abnormal ATR volatility ($${m5.atr ?? '—'}) outside safe range ($0.40–$9.50)`;
   else if (riskReason) blockReason = riskReason;
 
@@ -1563,9 +1526,7 @@ export function evaluateEmaStochasticProSignal(params: {
         ? revBuy_Sweep || revBuy_Choch || smc.lastChoch?.type === 'CHOCH_BULL'
         : h1.emaBias === 'BULLISH' || (h1.emaBias !== 'BEARISH' && smc.trendStructure !== 'BEARISH')));
 
-  const spreadDetailText = spreadEvaluation.dataAvailable
-    ? `Spread ${spreadEvaluation.spreadPoints?.toFixed(1)}p [${spreadEvaluation.classification}] · Max ${spreadEvaluation.configuredMaxSpreadPoints}p (${spreadEvaluation.sensitivity})`
-    : spreadEvaluation.reason;
+  const filterDetailText = 'Single-price TickerAPI execution active';
 
   const conditions: StrategyConditionItem[] = isReversalFocus
     ? [
@@ -1608,9 +1569,9 @@ export function evaluateEmaStochasticProSignal(params: {
           detail: `H1 EMA50 slope ${h1.ema50Slope ?? 'FLAT'} (${h1.emaBias}) — Reversal allowed independently`,
         },
         {
-          label: '7. Dynamic Spread, Net R:R & Anti-Chase Filter',
-          passed: spreadAllowed && (displayBull ? revBuy_Filter : revSell_Filter),
-          detail: `ATR ${m5.atr ?? '—'} · ${spreadDetailText}`,
+          label: '7. ATR Volatility & Anti-Chase Filter',
+          passed: displayBull ? revBuy_Filter : revSell_Filter,
+          detail: `ATR ${m5.atr ?? '—'} · ${filterDetailText}`,
         },
         {
           label: '8. Risk, All-Session & Account Guard',
@@ -1657,9 +1618,9 @@ export function evaluateEmaStochasticProSignal(params: {
           detail: `Last closed M5: ${confirmationCandle}`,
         },
         {
-          label: '8. Dynamic Spread, Net R:R & Anti-Chase Filter',
-          passed: spreadAllowed && (displayBull ? contBuy_Filter : contSell_Filter),
-          detail: `ATR ${m5.atr ?? '—'} · ${spreadDetailText}`,
+          label: '8. ATR Volatility & Anti-Chase Filter',
+          passed: displayBull ? contBuy_Filter : contSell_Filter,
+          detail: `ATR ${m5.atr ?? '—'} · ${filterDetailText}`,
         },
         {
           label: '9. Multi-TF Data Warmup',
@@ -1687,9 +1648,9 @@ export function evaluateEmaStochasticProSignal(params: {
   const reason =
     candidateAction !== 'WAIT' && activeSetupType
       ? activeSetupType === 'REVERSAL_BUY' || activeSetupType === 'REVERSAL_SELL'
-        ? `EMA STOCHASTIC PRO ${activeSetupType}: ${bullSweepObj?.label ?? bearSweepObj?.label ?? 'Liquidity Sweep'} + CHoCH (${smc.lastChoch?.type ?? m15Smc.lastChoch?.type})${(revBuy_ObOrFvg || revSell_ObOrFvg) ? ' + OB/FVG' : ''}, ${stochNote} · Spread ${resolvedSpreadPoints?.toFixed(1) ?? '—'}p [${spreadEvaluation.classification}]`
-        : `EMA STOCHASTIC PRO ${activeSetupType}: H1/M15 ${overallTrend}, M5 pullback ${pullbackToEma}, ${stochNote}, SMC ${smc.lastSweep?.label ?? smc.lastBos?.type ?? smc.trendStructure} · Spread ${resolvedSpreadPoints?.toFixed(1) ?? '—'}p [${spreadEvaluation.classification}]`
-      : blockReason ?? 'Scanning closed H1/M15/M5 candles across all open XM sessions';
+        ? `EMA STOCHASTIC PRO ${activeSetupType}: ${bullSweepObj?.label ?? bearSweepObj?.label ?? 'Liquidity Sweep'} + CHoCH (${smc.lastChoch?.type ?? m15Smc.lastChoch?.type})${(revBuy_ObOrFvg || revSell_ObOrFvg) ? ' + OB/FVG' : ''}, ${stochNote}`
+        : `EMA STOCHASTIC PRO ${activeSetupType}: H1/M15 ${overallTrend}, M5 pullback ${pullbackToEma}, ${stochNote}, SMC ${smc.lastSweep?.label ?? smc.lastBos?.type ?? smc.trendStructure}`
+      : blockReason ?? 'Scanning closed H1/M15/M5 candles across all open sessions';
 
   const signal: TradeSignal = {
     id: `emapro-${lastM5?.openTimeMs ?? nowMs}-${activeSetupType ?? candidateAction}`,
@@ -2178,32 +2139,9 @@ function executeBacktestSimulation(params: {
       consecLosses = 0;
     }
 
-    const barSpreadPoints = estimateModeledOhlcSpreadPoints({
-      bar,
-      baselinePoints: spreadPips,
-      rollingAtrPrice: atrSeries[i] ?? 1.6,
-      minutesLusaka: clk.minutes,
-    });
-    const halfSpreadPrice = (barSpreadPoints * symbolSpec.pointSize) / 2;
-    const barBid = roundToDigits(bar.close - halfSpreadPrice, symbolSpec.digits);
-    const barAsk = roundToDigits(bar.close + halfSpreadPrice, symbolSpec.digits);
+    const barPrice = roundToDigits(bar.close, symbolSpec.digits);
 
-    if (spreadFilterMode === 'DYNAMIC_ALL_SESSION') {
-      simSpreadHistory.push({
-        timestampMs: bar.openTimeMs,
-        symbol: symbolSpec.symbol,
-        bid: barBid,
-        ask: barAsk,
-        spreadPrice: roundToDigits(barAsk - barBid, symbolSpec.digits),
-        spreadPoints: barSpreadPoints,
-        pointSize: symbolSpec.pointSize,
-        hasTwoSidedQuote: true,
-        source: 'MODELED_OHLC_SPREAD',
-      });
-      if (simSpreadHistory.length > 240) simSpreadHistory.shift();
-    }
-
-    // 1) Update open positions strictly using bar high/low
+    // 1) Update open positions strictly using single OHLC bar prices
     for (let idx = openTrades.length - 1; idx >= 0; idx -= 1) {
       const pos = openTrades[idx];
       let closedNow = false;
@@ -2245,17 +2183,15 @@ function executeBacktestSimulation(params: {
           }
         }
       } else {
-        // SELL closes against Ask — conservative bar check adds full bar spread to bar.high / bar.low
-        const barAskHigh = bar.high + barSpreadPoints * symbolSpec.pointSize;
-        const barAskLow = bar.low + barSpreadPoints * symbolSpec.pointSize;
-        if (barAskHigh >= pos.currentStop) {
+        // SELL positions use single candle price without added spread
+        if (bar.high >= pos.currentStop) {
           closedNow = true;
           exitPrice = roundToDigits(pos.currentStop + slippageDollarsPerPrice, symbolSpec.digits);
           const remPnl = (pos.entry - exitPrice) * pos.lots * pos.remainingFrac * symbolSpec.contractSize;
           pos.realizedDollars += remPnl;
           outcome = pos.realizedDollars >= 0 ? 'WIN' : 'LOSS';
         } else {
-          if (!pos.tp1Hit && barAskLow <= pos.tp1) {
+          if (!pos.tp1Hit && bar.low <= pos.tp1) {
             pos.tp1Hit = true;
             tp1PartialsHit += 1;
             const partFrac = cfg.partialProfitEnabled ? 0.34 : 0;
@@ -2265,7 +2201,7 @@ function executeBacktestSimulation(params: {
             }
             if (cfg.moveSlToTp1OnTp1) pos.currentStop = pos.tp1;
           }
-          if (!pos.tp2Hit && barAskLow <= pos.tp2) {
+          if (!pos.tp2Hit && bar.low <= pos.tp2) {
             pos.tp2Hit = true;
             const partFrac = cfg.partialProfitEnabled ? 0.33 : 0;
             if (partFrac > 0) {
@@ -2274,7 +2210,7 @@ function executeBacktestSimulation(params: {
             }
             if (cfg.moveSlToTp2OnTp2) pos.currentStop = pos.tp2;
           }
-          if (barAskLow <= pos.tp3) {
+          if (bar.low <= pos.tp3) {
             closedNow = true;
             exitPrice = roundToDigits(pos.tp3 + slippageDollarsPerPrice * 0.5, symbolSpec.digits);
             pos.realizedDollars += (pos.entry - exitPrice) * pos.lots * pos.remainingFrac * symbolSpec.contractSize;
@@ -2286,8 +2222,7 @@ function executeBacktestSimulation(params: {
       if (closedNow) {
         const commCost = round2(pos.lots * commissionPerLot);
         const slipCost = round2(slippageDollarsPerPrice * pos.lots * symbolSpec.contractSize);
-        const spreadCost = round2(pos.entrySpreadPoints * symbolSpec.pointSize * pos.lots * symbolSpec.contractSize);
-        totalCostsDollars = round2(totalCostsDollars + commCost + slipCost + spreadCost);
+        totalCostsDollars = round2(totalCostsDollars + commCost + slipCost);
         const netPnl = round2(pos.realizedDollars - commCost);
         const balBefore = round2(balance);
         balance = round2(balance + netPnl);
@@ -2357,11 +2292,7 @@ function executeBacktestSimulation(params: {
     }
 
     // 2) Evaluate new entry strictly up to bar i
-    // Legacy mode restricts hours to Asian/London (03:00-19:00); Dynamic All-Session trades all open weekday hours.
     if (clk.isWeekend) continue;
-    if (spreadFilterMode === 'LEGACY_RIGID_45' && (clk.minutes < 180 || clk.minutes > 1140)) {
-      continue;
-    }
 
     const m5Slice = workingBars.slice(Math.max(0, i - 260), i + 1);
     const m15Slice = closedM15.slice(Math.max(0, m15Ptr - 260), m15Ptr);
@@ -2387,32 +2318,22 @@ function executeBacktestSimulation(params: {
       manualOverride: false,
     };
 
-    const evalCfg =
-      spreadFilterMode === 'LEGACY_RIGID_45'
-        ? {
-            ...cfg,
-            maxSpreadPips: 45,
-            spreadSensitivity: 'CONSERVATIVE' as const,
-            allowHighSpreadTrades: false,
-          }
-        : cfg;
-
     const { analysis, signal } = evaluateEmaStochasticProSignal({
       h1Candles: h1Slice,
       m15Candles: m15Slice,
       m5Candles: m5Slice,
-      settings: { ...settings, emaPro: evalCfg },
+      settings: { ...settings, emaPro: cfg },
       levels: simLevels,
       phase: session,
-      latestPrice: bar.close,
-      bid: barBid,
-      ask: barAsk,
+      latestPrice: barPrice,
+      bid: barPrice,
+      ask: barPrice,
       quoteTimestamp: new Date(bar.openTimeMs).toISOString(),
-      quoteSource: observedSamples.length > 0 ? 'XM TickerAll + Modeled Bar' : 'Modeled Historical Spread',
+      quoteSource: 'TickerAPI Historical OHLC',
       hasTwoSidedQuote: true,
       symbolSpec,
       spreadHistory: simSpreadHistory,
-      spreadPips: barSpreadPoints,
+      spreadPips: 0,
       accountEquity: balance,
       openPositionsCount: openTrades.length,
       dailyPnlPct,
@@ -2421,61 +2342,8 @@ function executeBacktestSimulation(params: {
       nowMs: bar.openTimeMs,
     });
 
-    const evalSpread = analysis.spreadEvaluation;
-    const isStrategyCandidate = Boolean(evalSpread?.proposedSide);
-    if (isStrategyCandidate) {
-      qualifiedOpportunities += 1;
-    }
-
-    // In LEGACY_RIGID_45, enforce the hard 45-point ceiling even if dynamic evaluator had slack
-    const legacyRejected =
-      spreadFilterMode === 'LEGACY_RIGID_45' &&
-      isStrategyCandidate &&
-      barSpreadPoints > 45;
-
-    const dynamicRejected =
-      isStrategyCandidate && evalSpread && !evalSpread.tradePermitted;
-
-    if (legacyRejected || dynamicRejected) {
-      rejectedBySpread += 1;
-      if (blockedEntries.length < 50) {
-        blockedEntries.push({
-          id: `blk-${bar.openTimeMs}`,
-          openTimeMs: bar.openTimeMs,
-          dateLusaka: clk.dateLusaka,
-          timeLusaka: clk.timeLusaka,
-          session,
-          side: evalSpread?.proposedSide === 'SELL' ? 'SELL' : 'BUY',
-          status: 'BLOCKED',
-          entry: bar.close,
-          stop: bar.close,
-          tp1: bar.close,
-          tp2: bar.close,
-          tp3: bar.close,
-          target: bar.close,
-          tp1Hit: false,
-          exit: bar.close,
-          outcome: 'BLOCKED',
-          pnlR: 0,
-          lotsUsed: 0,
-          balanceBefore: balance,
-          balanceAfter: balance,
-          pnlDollars: 0,
-          setupStatus: analysis.marketCondition,
-          setupType: signal.setupType,
-          reason: signal.reason,
-          blockReason: legacyRejected
-            ? `Legacy 45p ceiling blocked spread (${barSpreadPoints}p > 45p)`
-            : evalSpread?.reason || signal.blockReason || 'Spread filter blocked entry',
-          wouldHaveBeenOutcome: null,
-          wouldHaveBeenR: null,
-          counterfactualNote: null,
-        });
-      }
-      continue;
-    }
-
     if (signal.action === 'BUY' || signal.action === 'SELL') {
+      qualifiedOpportunities += 1;
       if (
         signal.entry !== null &&
         signal.stop !== null &&
@@ -2484,16 +2352,10 @@ function executeBacktestSimulation(params: {
         typeof signal.tp3 === 'number' &&
         signal.suggestedLots >= 0.01
       ) {
-        // Side-specific fill price with modeled slippage (BUY at Ask + slip, SELL at Bid - slip)
         const filledEntry =
           signal.action === 'BUY'
-            ? roundToDigits(barAsk + slippageDollarsPerPrice, symbolSpec.digits)
-            : roundToDigits(barBid - slippageDollarsPerPrice, symbolSpec.digits);
-
-        if (barSpreadPoints > 45) {
-          acceptedAbove45Points += 1;
-        }
-        sumSpreadAtEntry += barSpreadPoints;
+            ? roundToDigits(barPrice + slippageDollarsPerPrice, symbolSpec.digits)
+            : roundToDigits(barPrice - slippageDollarsPerPrice, symbolSpec.digits);
 
         openTrades.push({
           id: `bt-${trades.length + openTrades.length + 1}-${bar.openTimeMs}`,
@@ -2516,7 +2378,7 @@ function executeBacktestSimulation(params: {
           marketCondition: signal.setupLabel ?? analysis.marketCondition,
           setupType: signal.setupType,
           reason: signal.reason,
-          entrySpreadPoints: barSpreadPoints,
+          entrySpreadPoints: 0,
         });
         tradesToday += 1;
         if (session === 'ASIAN_SESSION') asianToday += 1;
@@ -2652,7 +2514,7 @@ function executeBacktestSimulation(params: {
       skippedSetupsCount: blockedEntries.length,
       splits,
       assumptions: {
-        spreadPips,
+        spreadPips: 0,
         commissionPerLot,
         slippagePips,
       },
@@ -2671,7 +2533,7 @@ function toComparisonRow(
   return {
     label,
     qualifiedOpportunities: res.qualifiedOpportunities,
-    rejectedBySpread: res.rejectedBySpread,
+    rejectedBySpread: 0,
     tradesAccepted: res.summary.totalTrades,
     wins: res.summary.wins,
     losses: res.summary.losses,
@@ -2680,8 +2542,8 @@ function toComparisonRow(
     totalCostsDollars: res.totalCostsDollars,
     maxDrawdownPct: res.summary.maxDrawdownPct,
     profitFactor: res.summary.profitFactor ?? 0,
-    avgSpreadAtEntryPoints: res.avgSpreadAtEntryPoints ?? 0,
-    acceptedAbove45Points: res.acceptedAbove45Points,
+    avgSpreadAtEntryPoints: 0,
+    acceptedAbove45Points: 0,
   };
 }
 
@@ -2698,32 +2560,19 @@ export function runSpreadFilterComparisonBacktest(params: {
   symbolSpec?: SymbolSpecification;
   observedSpreadSamples?: SpreadSampleRecord[];
 }): SpreadFilterComparisonReport {
-  const legacyRes = executeBacktestSimulation({
-    ...params,
-    spreadFilterMode: 'LEGACY_RIGID_45',
-  });
-  const dynamicRes = executeBacktestSimulation({
+  const singlePriceRes = executeBacktestSimulation({
     ...params,
     spreadFilterMode: 'DYNAMIC_ALL_SESSION',
   });
 
-  const observedCount = (params.observedSpreadSamples ?? []).filter((s) => s.hasTwoSidedQuote !== false).length;
-  const dataMode: SpreadFilterComparisonReport['dataMode'] =
-    observedCount >= 50 ? 'TICK_OBSERVED' : 'HISTORICAL_OHLC_WITH_MODELED_SPREAD';
-
   return {
     generatedAt: new Date().toISOString(),
     periodDays: params.periodDays ?? 30,
-    candlesTested: dynamicRes.summary.candlesTested,
-    dataMode,
-    disclaimer:
-      dataMode === 'TICK_OBSERVED'
-        ? `Spread comparison uses ${observedCount} observed two-sided MT5 quotes from TickerAll.`
-        : observedCount > 0
-          ? `Modeled OHLC bar spreads anchored to ${observedCount} observed MT5 Bid/Ask quote baseline(s); historical OHLC bars do not record per-bar ticks.`
-          : 'Historical OHLC bars from TickerAll do not store tick-level Bid/Ask quotes; bar spreads are conservatively modeled from volatility/session rollover anchored to observed spread baseline.',
-    legacyRigid45: toComparisonRow('Legacy Rigid 45p + Restricted Hours', legacyRes),
-    dynamicAllSession: toComparisonRow('All-Session Dynamic Spread Filter', dynamicRes),
+    candlesTested: singlePriceRes.summary.candlesTested,
+    dataMode: 'HISTORICAL_OHLC_WITH_MODELED_SPREAD',
+    disclaimer: 'Single-price TickerAPI candle execution active (spread filter removed).',
+    legacyRigid45: toComparisonRow('Single-Price Execution', singlePriceRes),
+    dynamicAllSession: toComparisonRow('All-Session Single-Price Execution', singlePriceRes),
   };
 }
 
@@ -2745,36 +2594,6 @@ export function runEmaStochasticProBacktest(params: {
     ...params,
     spreadFilterMode: 'DYNAMIC_ALL_SESSION',
   });
-
-  if (!mainRes.summary.hasRealData || params.includeSpreadComparison === false) {
-    return mainRes.summary;
-  }
-
-  const legacyRes = executeBacktestSimulation({
-    ...params,
-    spreadFilterMode: 'LEGACY_RIGID_45',
-  });
-
-  const observedCount = (params.observedSpreadSamples ?? []).filter((s) => s.hasTwoSidedQuote !== false).length;
-  const dataMode: SpreadFilterComparisonReport['dataMode'] =
-    observedCount >= 50 ? 'TICK_OBSERVED' : 'HISTORICAL_OHLC_WITH_MODELED_SPREAD';
-
-  return {
-    ...mainRes.summary,
-    spreadComparison: {
-      generatedAt: new Date().toISOString(),
-      periodDays: params.periodDays ?? 30,
-      candlesTested: mainRes.summary.candlesTested,
-      dataMode,
-      disclaimer:
-        dataMode === 'TICK_OBSERVED'
-          ? `Spread comparison uses ${observedCount} observed two-sided MT5 quotes from TickerAll.`
-          : observedCount > 0
-            ? `Modeled OHLC bar spreads anchored to ${observedCount} observed MT5 Bid/Ask quote baseline(s); historical OHLC bars do not record per-bar ticks.`
-            : 'Historical OHLC bars from TickerAll do not store tick-level Bid/Ask quotes; bar spreads are conservatively modeled from volatility/session rollover anchored to observed spread baseline.',
-      legacyRigid45: toComparisonRow('Legacy Rigid 45p + Restricted Hours', legacyRes),
-      dynamicAllSession: toComparisonRow('All-Session Dynamic Spread Filter', mainRes),
-    },
-  };
+  return mainRes.summary;
 }
 

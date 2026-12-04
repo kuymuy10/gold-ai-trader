@@ -26,7 +26,7 @@ export function LivePriceChart({
           No market ticks captured for {symbol}
         </p>
         <p className="mt-1.5 text-xs text-slate-400 max-w-md">
-          Run a single endpoint handshake probe or start the live feed stream to plot real-time bid, ask, and mid-price telemetry.
+          Run a single endpoint handshake probe or start the live feed stream to plot real-time gold price telemetry.
         </p>
         <button
           type="button"
@@ -49,9 +49,11 @@ export function LivePriceChart({
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
-  const allValues = ordered.flatMap((t) => [t.bid, t.ask, t.last]);
-  const rawMin = Math.min(...allValues);
-  const rawMax = Math.max(...allValues);
+  const allValues = ordered
+    .map((t) => t.last)
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  const rawMin = allValues.length > 0 ? Math.min(...allValues) : 0;
+  const rawMax = allValues.length > 0 ? Math.max(...allValues) : 1;
   const span = rawMax - rawMin;
   const padding = span > 0 ? span * 0.18 : Math.max(1, rawMax * 0.001);
   const minVal = rawMin - padding;
@@ -108,22 +110,10 @@ export function LivePriceChart({
           <span className="font-medium text-slate-200">{symbol} Feed Curve</span>
           <span aria-hidden="true">·</span>
           <span className="font-mono tabular-nums text-slate-300">
-            Last{' '}
+            Price{' '}
             {typeof activeTick.last === 'number' && Number.isFinite(activeTick.last)
               ? `$${activeTick.last.toLocaleString(undefined, { minimumFractionDigits: tickDigits, maximumFractionDigits: tickDigits })}`
               : '—'}
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums">
-            Spread{' '}
-            {typeof activeTick.spread === 'number' && Number.isFinite(activeTick.spread)
-              ? `$${activeTick.spread.toFixed(tickDigits)}`
-              : '—'}{' '}
-            (
-            {typeof activeTick.spreadBps === 'number' && Number.isFinite(activeTick.spreadBps)
-              ? `${activeTick.spreadBps.toFixed(1)} bps`
-              : '—'}
-            )
           </span>
         </div>
         <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-slate-400">

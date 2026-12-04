@@ -727,7 +727,7 @@ async function main() {
 
     assert.equal(summary.hasRealData, true);
     assert.equal(summary.strategyModule, 'EMA_STOCHASTIC_PRO');
-    assert.ok(summary.assumptions && summary.assumptions.spreadPips === 30);
+    assert.ok(summary.assumptions && summary.assumptions.spreadPips === 0);
     assert.ok(summary.splits && summary.splits.length === 3);
     assert.equal(summary.splits![0].label, 'Train (60%)');
     assert.equal(summary.splits![1].label, 'Validation (20%)');
@@ -1076,165 +1076,49 @@ async function main() {
     assert.equal(spec2.pointSize, 0.01);
     assert.equal(spec3.pointSize, 0.001);
 
-    const m2 = computeSpreadMetrics(2700.00, 2700.48, spec2.pointSize, spec2.digits);
-    assert.equal(m2.spreadPoints, 48);
+    const m2 = computeSpreadMetrics(2700.0, 2700.48, spec2.pointSize, spec2.digits);
+    assert.equal(m2.spreadPoints, 0);
     const m3 = computeSpreadMetrics(2700.000, 2700.048, spec3.pointSize, spec3.digits);
-    assert.equal(m3.spreadPoints, 48);
+    assert.equal(m3.spreadPoints, 0);
 
-    // Observed 1H & 24H spread history centered around 32p
     const nowMs = BASE_MONDAY_UTC_MS + 60 * 60_000;
-    const history = Array.from({ length: 24 }, (_, idx) => ({
-      timestampMs: nowMs - (idx + 1) * 60_000,
-      bid: 2700.0,
-      ask: 2700.32,
-      spreadPrice: 0.32,
-      spreadPoints: 32,
-      pointSize: 0.01,
-      hasTwoSidedQuote: true,
-      source: 'XM TickerAll Feed',
-      symbol: 'GOLD',
-    }));
 
-    // Strong BUY setup at 48p (slightly > 45p) with generous TP2 (Net R:R >= 1.6) must be protected & permitted
-    const evElevatedStrong = evaluateDynamicSpread({
+    // Wide quote gaps, tight R:R, and fallback quotes are NEVER blocked due to spread or DATA_UNAVAILABLE
+    const evSinglePrice = evaluateDynamicSpread({
       bid: 2700.0,
-      ask: 2700.48,
-      quoteTimestamp: new Date(nowMs - 2000).toISOString(),
-      quoteSource: 'XM TickerAll Live',
-      hasTwoSidedQuote: true,
-      symbolSpec: spec2,
-      spreadHistory: history,
-      maxSpreadPoints: 80,
-      sensitivity: 'BALANCED',
-      allowHighSpreadTrades: false,
-      minNetRewardRisk: 1.6,
-      estimatedSlippagePoints: 5,
-      maxQuoteAgeSeconds: 15,
-      confirmationScore: 86,
-      proposedSide: 'BUY',
-      proposedEntry: 2700.48,
-      proposedStop: 2697.48,
-      proposedTarget: 2706.48,
-      lots: 0.02,
-      nowMs,
-    });
-    assert.equal(evElevatedStrong.dataAvailable, true);
-    assert.equal(evElevatedStrong.classification, 'ELEVATED');
-    assert.equal(evElevatedStrong.tradePermitted, true);
-    assert.equal(evElevatedStrong.acceptedAbove45Override, true);
-
-    // Tight TP / poor Net R:R under elevated spread must be rejected even if classification allows strong setups
-    const evPoorNetRr = evaluateDynamicSpread({
-      bid: 2700.0,
-      ask: 2700.48,
-      quoteTimestamp: new Date(nowMs - 2000).toISOString(),
-      quoteSource: 'XM TickerAll Live',
-      hasTwoSidedQuote: true,
-      symbolSpec: spec2,
-      spreadHistory: history,
-      maxSpreadPoints: 80,
-      sensitivity: 'BALANCED',
-      allowHighSpreadTrades: false,
-      minNetRewardRisk: 1.6,
-      estimatedSlippagePoints: 5,
-      maxQuoteAgeSeconds: 15,
-      confirmationScore: 86,
-      proposedSide: 'BUY',
-      proposedEntry: 2700.48,
-      proposedStop: 2699.48,
-      proposedTarget: 2701.98, // Gross 1.50R minus 0.48+0.05 = <1.0 Net R:R
-      lots: 0.02,
-      nowMs,
-    });
-    assert.equal(evPoorNetRr.tradePermitted, false);
-
-    // HIGH spread blocked unless admin allowHighSpreadTrades=true + top-tier confluence
-    const evHighBlocked = evaluateDynamicSpread({
-      bid: 2700.0,
-      ask: 2700.72,
-      quoteTimestamp: new Date(nowMs - 1000).toISOString(),
-      quoteSource: 'XM TickerAll Live',
-      hasTwoSidedQuote: true,
-      symbolSpec: spec2,
-      spreadHistory: history,
-      maxSpreadPoints: 80,
-      sensitivity: 'BALANCED',
-      allowHighSpreadTrades: false,
-      minNetRewardRisk: 1.6,
-      confirmationScore: 90,
-      proposedSide: 'BUY',
-      proposedEntry: 2700.72,
-      proposedStop: 2696.72,
-      proposedTarget: 2710.72,
-      lots: 0.02,
-      nowMs,
-    });
-    assert.equal(evHighBlocked.classification, 'HIGH');
-    assert.equal(evHighBlocked.tradePermitted, false);
-
-    // EXCESSIVE & ABNORMAL
-    const evExcessive = evaluateDynamicSpread({
-      bid: 2700.0,
-      ask: 2700.95,
-      quoteTimestamp: new Date(nowMs - 1000).toISOString(),
-      quoteSource: 'XM TickerAll Live',
-      hasTwoSidedQuote: true,
-      symbolSpec: spec2,
-      spreadHistory: history,
-      maxSpreadPoints: 80,
-      sensitivity: 'BALANCED',
-      allowHighSpreadTrades: true,
-      minNetRewardRisk: 1.6,
-      nowMs,
-    });
-    assert.equal(evExcessive.classification, 'EXCESSIVE');
-    assert.equal(evExcessive.tradePermitted, false);
-
-    const evAbnormal = evaluateDynamicSpread({
-      bid: 2700.0,
-      ask: 2701.8,
-      quoteTimestamp: new Date(nowMs - 1000).toISOString(),
-      quoteSource: 'XM TickerAll Live',
-      hasTwoSidedQuote: true,
-      symbolSpec: spec2,
-      spreadHistory: history,
-      maxSpreadPoints: 80,
-      sensitivity: 'BALANCED',
-      allowHighSpreadTrades: true,
-      minNetRewardRisk: 1.6,
-      nowMs,
-    });
-    assert.equal(evAbnormal.classification, 'ABNORMAL');
-    assert.equal(evAbnormal.decision, 'PAUSE_ABNORMAL');
-    assert.equal(evAbnormal.tradePermitted, false);
-
-    // Stale or fallback-only -> DATA_UNAVAILABLE
-    const evStale = evaluateDynamicSpread({
-      bid: 2700.0,
-      ask: 2700.25,
+      ask: 2705.0,
       quoteTimestamp: new Date(nowMs - 30_000).toISOString(),
-      quoteSource: 'XM TickerAll Live',
-      hasTwoSidedQuote: true,
+      quoteSource: 'TickerAPI Gold Feed',
+      hasTwoSidedQuote: false,
+      isFallbackOnly: true,
       symbolSpec: spec2,
-      spreadHistory: history,
-      maxSpreadPoints: 80,
-      sensitivity: 'BALANCED',
+      spreadHistory: [],
+      maxSpreadPoints: 20,
+      sensitivity: 'CONSERVATIVE',
       allowHighSpreadTrades: false,
       minNetRewardRisk: 1.6,
+      estimatedSlippagePoints: 5,
       maxQuoteAgeSeconds: 15,
+      confirmationScore: 40,
+      proposedSide: 'BUY',
+      proposedEntry: 2700.25,
+      proposedStop: 2699.25,
+      proposedTarget: 2701.75,
+      lots: 0.02,
       nowMs,
     });
-    assert.equal(evStale.dataAvailable, false);
-    assert.equal(evStale.classification, 'DATA_UNAVAILABLE');
-    assert.equal(evStale.tradePermitted, false);
+    assert.equal(evSinglePrice.dataAvailable, true);
+    assert.equal(evSinglePrice.classification, 'NORMAL');
+    assert.equal(evSinglePrice.tradePermitted, true);
+    assert.equal(evSinglePrice.spreadPoints, 0);
   });
 
-  // 14. Side-specific Pricing & Pre-Trade Validation Gate
-  await runTest('14. Side-specific pricing (BUY=Ask / SELL=Bid) & TickerAll pre-trade validation', () => {
-    assert.equal(getEffectiveSideEntryPrice('BUY', 2700.1, 2700.45, 2700.2, 2), 2700.45);
-    assert.equal(getEffectiveSideEntryPrice('SELL', 2700.1, 2700.45, 2700.2, 2), 2700.1);
-    assert.equal(getEffectiveSideClosingPrice('BUY', 2700.1, 2700.45, 2700.2, 2), 2700.1);
-    assert.equal(getEffectiveSideClosingPrice('SELL', 2700.1, 2700.45, 2700.2, 2), 2700.45);
+  // 14. Unified Single-Price Entry/Exit & Pre-Trade Validation Gate (No Spread / Quote-Age Blocking)
+  await runTest('14. Unified single price entry/exit & pre-trade gate never emits DATA UNAVAILABLE', () => {
+    assert.equal(getEffectiveSideEntryPrice('BUY', 2700.1, 2700.45, 2700.2, 2), 2700.2);
+    assert.equal(getEffectiveSideEntryPrice('SELL', 2700.1, 2700.45, 2700.2, 2), 2700.2);
+    assert.equal(getEffectiveSideClosingPrice('BUY', 2700.1, 2700.45, 2700.2, 2), 2700.2);
+    assert.equal(getEffectiveSideClosingPrice('SELL', 2700.1, 2700.45, 2700.2, 2), 2700.2);
 
     const demoUser = createMockUser({ accountType: 'Demo' });
     const sig: TradeSignal = {
@@ -1245,12 +1129,12 @@ async function main() {
       strategyModule: 'EMA_STOCHASTIC_PRO',
       action: 'BUY',
       symbol: 'GOLD',
-      entry: 2700.45,
-      stop: 2697.45,
-      tp1: 2703.45,
-      tp2: 2706.45,
-      tp3: 2709.45,
-      target: 2706.45,
+      entry: 2700.25,
+      stop: 2697.25,
+      tp1: 2703.25,
+      tp2: 2706.25,
+      tp3: 2709.25,
+      target: 2706.25,
       rrRatio: 2.0,
       riskDollars: 5,
       suggestedLots: 0.02,
@@ -1258,24 +1142,24 @@ async function main() {
       conditions: [],
     };
 
-    const staleGate = validateExecutionGate({
+    const gate = validateExecutionGate({
       user: demoUser,
       signal: sig,
-      latestMarketPrice: 2700.45,
+      latestMarketPrice: 2700.25,
       latestTick: {
         seq: 1,
         adapterId: 'tickerall-ws',
         symbol: 'GOLD',
         upstreamSymbol: 'GOLD',
-        bid: 2700.1,
-        ask: 2700.45,
+        bid: 2700.25,
+        ask: 2700.25,
         last: 2700.25,
-        mid: 2700.28,
-        spread: 0.35,
-        spreadBps: 1.3,
+        mid: 2700.25,
+        spread: 0,
+        spreadBps: 0,
         digits: 2,
         pointSize: 0.01,
-        spreadPoints: 35,
+        spreadPoints: 0,
         hasTwoSidedQuote: true,
         volume24h: null,
         change24hPct: null,
@@ -1284,26 +1168,25 @@ async function main() {
         receivedAt: new Date(BASE_MONDAY_UTC_MS - 30_000).toISOString(),
         upstreamTimestamp: new Date(BASE_MONDAY_UTC_MS - 30_000).toISOString(),
         isFallback: false,
-        sourceLabel: 'XM TickerAll Live',
+        sourceLabel: 'TickerAPI Gold Feed',
         rawPayload: {},
       },
       feedConnected: true,
       isWeekend: false,
       nowMs: BASE_MONDAY_UTC_MS,
     });
-    assert.equal(staleGate.allowed, false);
-    assert.match(staleGate.reason ?? '', /DATA UNAVAILABLE|stale/i);
+    assert.equal(gate.allowed, true);
   });
 
-  // 15. Non-Overridable Gemini Hard Safeguards on Spread & Quote Freshness
-  await runTest('15. Gemini AI hard safeguard blocks DATA_UNAVAILABLE, ABNORMAL spread & low Net R:R', () => {
+  // 15. Gemini Hard Risk Checks No Longer Block on Spread
+  await runTest('15. Gemini AI hard safeguard passes valid trade even with wide spread evaluation', () => {
     const nowMs = Date.now();
     const spec2 = resolveSymbolSpecification({ symbol: 'GOLD', explicitDigits: 2, explicitPointSize: 0.01 });
-    const evAbnormal = evaluateDynamicSpread({
+    const evSingle = evaluateDynamicSpread({
       bid: 2700.0,
       ask: 2702.0,
       quoteTimestamp: new Date(nowMs - 1000).toISOString(),
-      quoteSource: 'XM TickerAll Live',
+      quoteSource: 'TickerAPI Gold Feed',
       hasTwoSidedQuote: true,
       symbolSpec: spec2,
       spreadHistory: [],
@@ -1322,11 +1205,11 @@ async function main() {
       phase: 'NEW_YORK_SESSION',
       symbol: 'GOLD',
       proposedSide: 'BUY',
-      entry: 2702.0,
-      stop: 2698.0,
-      tp1: 2706.0,
-      tp2: 2710.0,
-      tp3: 2714.0,
+      entry: 2700.0,
+      stop: 2696.0,
+      tp1: 2704.0,
+      tp2: 2708.0,
+      tp3: 2712.0,
       lots: 0.02,
       accountBalance: 1000,
       settings: DEFAULT_STRATEGY_SETTINGS,
@@ -1339,12 +1222,12 @@ async function main() {
         strategyModule: 'EMA_STOCHASTIC_PRO',
         action: 'BUY',
         symbol: 'GOLD',
-        entry: 2702.0,
-        stop: 2698.0,
-        tp1: 2706.0,
-        tp2: 2710.0,
-        tp3: 2714.0,
-        target: 2710.0,
+        entry: 2700.0,
+        stop: 2696.0,
+        tp1: 2704.0,
+        tp2: 2708.0,
+        tp3: 2712.0,
+        target: 2708.0,
         rrRatio: 2.0,
         riskDollars: 5,
         suggestedLots: 0.02,
@@ -1439,9 +1322,9 @@ async function main() {
           bearishSetupPresent: false,
           evidenceSummary: ['Bullish OB'],
         },
-        spreadPips: 200,
-        spreadAllowed: false,
-        spreadEvaluation: evAbnormal,
+        spreadPips: 0,
+        spreadAllowed: true,
+        spreadEvaluation: evSingle,
         atrPips: 15,
         pullbackToEma: 'EMA_9',
         confirmationCandle: 'BULLISH_CLOSE',
@@ -1456,12 +1339,12 @@ async function main() {
       openPositionsCount: 0,
       lastTickAtMs: nowMs,
     });
-    assert.equal(hardCheck.hardStatus, 'REJECTED');
-    assert.match(hardCheck.reason ?? '', /ABNORMAL|override/i);
+    assert.equal(hardCheck.hardStatus, null);
+    assert.equal(hardCheck.reason, null);
   });
 
-  // 16. Legacy 45p vs All-Session Dynamic Spread Comparison Report
-  await runTest('16. Spread filter comparison backtest produces legacy vs dynamic rows with OHLC disclosure', () => {
+  // 16. Single-Price Backtest Without Spread Rejections
+  await runTest('16. Backtest executes with zero spread rejections under single-price mode', () => {
     const m5Series: M15Candle[] = [];
     let px = 2500;
     for (let i = 0; i < 2800; i += 1) {
@@ -1484,10 +1367,9 @@ async function main() {
       startingBalance: 1000,
       masterFeedConnected: true,
     });
-    assert.equal(report.dataMode, 'HISTORICAL_OHLC_WITH_MODELED_SPREAD');
-    assert.match(report.disclaimer, /Historical OHLC bars/i);
-    assert.ok(report.legacyRigid45.label.includes('45p'));
-    assert.ok(report.dynamicAllSession.label.includes('Dynamic'));
+    assert.equal(report.dynamicAllSession.rejectedBySpread, 0);
+    assert.equal(report.legacyRigid45.rejectedBySpread, 0);
+    assert.match(report.disclaimer, /Single-price/i);
   });
 
   // 17. Live Account Execution Gate & Multi-Broker Setup Validation (Weltrade Cent, Exness, XM)

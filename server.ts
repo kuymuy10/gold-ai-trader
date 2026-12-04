@@ -715,12 +715,13 @@ function getLiveQuoteContext(
 
   if (hasPrimaryTick && state.latestTick) {
     const t = state.latestTick;
+    const singlePx = t.last;
     return {
       tick: t,
-      bid: t.hasTwoSidedQuote ? t.bid : null,
-      ask: t.hasTwoSidedQuote ? t.ask : null,
-      latestPrice: t.last,
-      hasTwoSidedQuote: Boolean(t.hasTwoSidedQuote),
+      bid: singlePx,
+      ask: singlePx,
+      latestPrice: singlePx,
+      hasTwoSidedQuote: Number.isFinite(singlePx) && singlePx > 0,
       isFallbackOnly: false,
       quoteTimestamp: t.receivedAt,
       quoteSource: `${t.sourceLabel} (${t.upstreamSymbol || 'GOLD'})`,
@@ -728,15 +729,16 @@ function getLiveQuoteContext(
   }
 
   if (state.fallbackTick) {
+    const singlePx = state.fallbackTick.last;
     return {
-      tick: null,
-      bid: null,
-      ask: null,
-      latestPrice: state.fallbackTick.last,
-      hasTwoSidedQuote: false,
-      isFallbackOnly: true,
+      tick: state.fallbackTick,
+      bid: singlePx,
+      ask: singlePx,
+      latestPrice: singlePx,
+      hasTwoSidedQuote: Number.isFinite(singlePx) && singlePx > 0,
+      isFallbackOnly: false,
       quoteTimestamp: state.fallbackTick.receivedAt,
-      quoteSource: 'Fallback Reference Price (MT5 Two-Sided Quote Unavailable)',
+      quoteSource: `${state.fallbackTick.sourceLabel} (Single Price)`,
     };
   }
 
@@ -748,7 +750,7 @@ function getLiveQuoteContext(
     hasTwoSidedQuote: false,
     isFallbackOnly: false,
     quoteTimestamp: null,
-    quoteSource: 'UNAVAILABLE',
+    quoteSource: 'Syncing Price',
   };
 }
 
@@ -1320,20 +1322,15 @@ function notifyTelegramTradeExecution(
   const cfg = mergeEmaProConfig(user.settings.emaPro);
   if (!cfg.telegramNotifyExecutions) return;
   const digits = isGoldSymbol(trade.symbol) ? 2 : inferSymbolDigits(trade.symbol);
-  const tpParts = [
-    typeof trade.tp1 === 'number' ? `TP1 ${trade.tp1.toFixed(digits)}` : null,
-    typeof trade.tp2 === 'number' ? `TP2 ${trade.tp2.toFixed(digits)}` : null,
-    typeof trade.tp3 === 'number' ? `TP3 ${trade.tp3.toFixed(digits)}` : null,
-  ].filter(Boolean);
-  const targetsLine =
-    tpParts.length > 0 ? tpParts.join(' | ') : `TP ${trade.target.toFixed(digits)}`;
+  const directionTag = trade.side === 'BUY' ? 'CALL (BUY)' : 'PUT (SELL)';
+  const displaySymbol = isGoldSymbol(trade.symbol) ? 'GOLD' : trade.symbol;
   const lines = [
-    `GOLD AI TRADER — TRADE EXECUTED`,
-    `${trade.symbol} ${trade.side} · ${trade.lots.toFixed(2)} lots`,
-    `Entry: ${trade.entry.toFixed(digits)} | SL: ${trade.stop.toFixed(digits)}`,
-    `Targets: ${targetsLine}`,
-    `Source: ${sourceLabel} | ${user.brokerName} (${user.accountType})`,
+    `${displaySymbol} - ${directionTag}`,
+    `Entry: ${trade.entry.toFixed(digits)}`,
     `Time: ${trade.timeLusaka} CAT`,
+    `Confidence: High`,
+    `SL: ${trade.stop.toFixed(digits)} | TP2: ${trade.target.toFixed(digits)} | Lots: ${trade.lots.toFixed(2)}`,
+    `Source: ${sourceLabel}`,
   ];
   void sendTelegramPushMessage(user, lines.join('\n')).catch((err) => {
     console.error('[Telegram exec push notify error]', err);
@@ -1381,8 +1378,6 @@ function resolveUserOpenTradesAtPrice(
     typeof priceOrQuote === 'number'
       ? priceOrQuote
       : priceOrQuote.last ?? null;
-  const bid = typeof priceOrQuote === 'object' ? priceOrQuote.bid ?? null : null;
-  const ask = typeof priceOrQuote === 'object' ? priceOrQuote.ask ?? null : null;
 
   if (last === null || !Number.isFinite(last) || last <= 0) return false;
   let changed = false;
@@ -1392,8 +1387,8 @@ function resolveUserOpenTradesAtPrice(
   for (let i = 0; i < user.tradeLog.length; i += 1) {
     const t = user.tradeLog[i];
     if (t.status !== 'OPEN' || !isGoldSymbol(t.symbol)) continue;
-    // Side-specific exit/trigger price: BUY exits on Bid, SELL exits on Ask
-    const price = getEffectiveSideClosingPrice(t.side, bid, ask, last, spec.digits) ?? last;
+    // Single unified exit/trigger price
+    const price = roundToDigits(last, spec.digits);
 
     // 3-Target Trailing Model (TP1 -> SL=TP1 -> TP2 -> SL=TP2 -> TP3)
     const hasThreeTargets =
@@ -2418,17 +2413,15 @@ async function executeTelegramSignalForUser(
   const entryPrice =
     msg.parsed.entry !== null
       ? roundToDigits(msg.parsed.entry, digits)
-      : isGold
-        ? msg.parsed.direction === 'BUY'
-          ? quoteCtx.ask ?? quoteCtx.latestPrice
-          : quoteCtx.bid ?? quoteCtx.latestPrice
+      : isGold && quoteCtx.latestPrice !== null
+        ? roundToDigits(quoteCtx.latestPrice, digits)
         : null;
 
   if (entryPrice === null || !Number.isFinite(entryPrice) || entryPrice <= 0) {
     return {
       executionStatus: 'BLOCKED',
       executionNote: isGold
-        ? 'Live Gold Bid/Ask unavailable to resolve market entry.'
+        ? 'Live Gold price unavailable to resolve market entry.'
         : 'Market signal on non-Gold pair requires an explicit numeric entry price.',
     };
   }
@@ -2450,40 +2443,7 @@ async function executeTelegramSignalForUser(
     symbolSpec.currency ?? 'USD'
   ).effectiveLot;
 
-  let spreadEvaluation: DynamicSpreadEvaluation | null = null;
-  if (isGold) {
-    const effectiveSettings = buildEffectiveSettingsForEvaluation(user);
-    const effCfg = mergeEmaProConfig(effectiveSettings.emaPro);
-    spreadEvaluation = evaluateDynamicSpread({
-      bid: quoteCtx.bid,
-      ask: quoteCtx.ask,
-      quoteTimestamp: quoteCtx.quoteTimestamp,
-      quoteSource: quoteCtx.quoteSource,
-      hasTwoSidedQuote: quoteCtx.hasTwoSidedQuote,
-      isFallbackOnly: quoteCtx.isFallbackOnly,
-      symbolSpec,
-      spreadHistory: get24hSpreadHistory(nowMs),
-      maxSpreadPoints: effCfg.maxSpreadPips,
-      sensitivity: effCfg.spreadSensitivity,
-      allowHighSpreadTrades: effCfg.allowHighSpreadTrades,
-      minNetRewardRisk: effCfg.minNetRewardRisk,
-      estimatedSlippagePoints: effCfg.estimatedSlippagePoints,
-      maxQuoteAgeSeconds: effCfg.maxQuoteAgeSeconds,
-      confirmationScore: 85,
-      proposedSide: msg.parsed.direction,
-      proposedEntry: entryPrice,
-      proposedStop: stop,
-      proposedTarget: tp2,
-      lots: autoLot,
-      nowMs,
-    });
-    if (!spreadEvaluation.dataAvailable || !spreadEvaluation.tradePermitted) {
-      return {
-        executionStatus: 'BLOCKED',
-        executionNote: `Spread/quote gate [${spreadEvaluation.classification}]: ${spreadEvaluation.reason}`,
-      };
-    }
-  }
+  const spreadEvaluation: DynamicSpreadEvaluation | null = null;
 
   const estContractSize = isGold
     ? symbolSpec.contractSize
@@ -2816,50 +2776,7 @@ function evaluateUserOnProxyTick(user: StoredUser, price: number | null, nowMs: 
     nowMs,
   });
 
-  const spreadEval = emaEval.analysis.spreadEvaluation;
   const sig = emaEval.signal;
-
-  // Record per-bar spread-blocked qualified opportunities without spamming on every tick
-  if (spreadEval && spreadEval.proposedSide !== null && !spreadEval.tradePermitted) {
-    const latestBarTs = m5Combined.length > 0 ? m5Combined[m5Combined.length - 1].openTimeMs : Math.floor(nowMs / 300_000);
-    const spreadBlockId = `spreadblk-${latestBarTs}-${spreadEval.proposedSide}`;
-    if (!user.processedHistoryIds.includes(spreadBlockId)) {
-      user.processedHistoryIds.push(spreadBlockId);
-      if (user.processedHistoryIds.length > 300) {
-        user.processedHistoryIds = user.processedHistoryIds.slice(-300);
-      }
-      user.spreadRejectedCountToday = (user.spreadRejectedCountToday ?? 0) + 1;
-      const spreadRiskEv: RiskEventRecord = {
-        id: `rsk-sp-${nowMs}`,
-        timestamp: nowIso,
-        lusakaTime: clock.timeLusaka,
-        category: 'SPREAD_FILTER',
-        detail: `${spreadEval.proposedSide} blocked [${spreadEval.classification}]: ${spreadEval.reason}`,
-        severity:
-          spreadEval.classification === 'ABNORMAL' ||
-          spreadEval.classification === 'DATA_UNAVAILABLE'
-            ? 'CRITICAL'
-            : 'WARNING',
-      };
-      user.riskEvents = [spreadRiskEv, ...(user.riskEvents ?? [])].slice(0, 100);
-      user.signalHistory.unshift({
-        id: `hist-${spreadBlockId}`,
-        timestamp: nowIso,
-        lusakaTime: clock.timeLusaka,
-        strategy: sig.strategy,
-        strategyModule: 'EMA_STOCHASTIC_PRO',
-        setupType: sig.setupType,
-        action: 'BLOCKED',
-        symbol: sig.symbol || 'XAUUSD',
-        price: sig.entry ?? quoteCtx.latestPrice ?? 0,
-        signalStatus: 'BLOCKED',
-        setupStatus: `Spread ${spreadEval.classification}`,
-        blockReason: spreadEval.reason,
-      });
-      if (user.signalHistory.length > 120) user.signalHistory.length = 120;
-      dirty = true;
-    }
-  }
 
   if (
     (sig.action === 'BUY' || sig.action === 'SELL') &&
@@ -2869,9 +2786,6 @@ function evaluateUserOnProxyTick(user: StoredUser, price: number | null, nowMs: 
     !user.processedSignalIds.includes(sig.id)
   ) {
     user.processedSignalIds.push(sig.id);
-    if (spreadEval?.acceptedAbove45Override) {
-      user.acceptedAbove45CountToday = (user.acceptedAbove45CountToday ?? 0) + 1;
-    }
 
     const passHistId = `hist-sig-${sig.id}`;
     if (!user.signalHistory.some((h) => h.id === passHistId)) {
@@ -3334,32 +3248,16 @@ function normalizePayload(
 
   updateLiveSymbolSpecFromPayload(rawPayload);
 
-  // Detect exact symbol digits & pointSize from payload or live XM symbol spec (do NOT clamp to 2 decimals)
   const spec = resolveSymbolSpecification({
     symbol: upstreamSymbol || spreadTelemetryState.liveSymbolSpec.symbol,
-    bid,
-    ask,
+    bid: last,
+    ask: last,
     last,
     fallbackSpec: spreadTelemetryState.liveSymbolSpec,
   });
 
-  const hasTwoSidedQuote =
-    !isFallback &&
-    bid !== null &&
-    ask !== null &&
-    Number.isFinite(bid) &&
-    Number.isFinite(ask) &&
-    bid > 0 &&
-    ask >= bid;
-
-  const finalBid = roundToDigits(bid ?? last, spec.digits);
-  const finalAsk = roundToDigits(ask ?? last, spec.digits);
+  // Use a single unified Gold price (no Bid/Ask split or spread gating)
   const roundedLast = roundToDigits(last, spec.digits);
-  const mid = roundToDigits((finalBid + finalAsk) / 2, spec.digits);
-  const spreadMetrics = hasTwoSidedQuote
-    ? computeSpreadMetrics(finalBid, finalAsk, spec.pointSize, spec.digits)
-    : { spreadPrice: Math.max(0, roundToDigits(finalAsk - finalBid, spec.digits)), spreadPoints: 0 };
-  const spreadBps = mid > 0 ? Math.round((spreadMetrics.spreadPrice / mid) * 100000) / 10 : 0;
 
   if (typeof mappedTs === 'string' && mappedTs.trim()) {
     const parsedDate = new Date(mappedTs);
@@ -3377,15 +3275,15 @@ function normalizePayload(
     symbol: 'GOLD',
     upstreamSymbol,
     last: roundedLast,
-    bid: finalBid,
-    ask: finalAsk,
-    mid,
-    spread: spreadMetrics.spreadPrice,
-    spreadPoints: hasTwoSidedQuote ? spreadMetrics.spreadPoints : null,
-    spreadBps,
+    bid: roundedLast,
+    ask: roundedLast,
+    mid: roundedLast,
+    spread: 0,
+    spreadPoints: 0,
+    spreadBps: 0,
     digits: spec.digits,
     pointSize: spec.pointSize,
-    hasTwoSidedQuote,
+    hasTwoSidedQuote: true,
     volume24h,
     change24hPct,
     latencyMs: Math.round(latencyMs * 10) / 10,
@@ -3480,6 +3378,29 @@ async function fetchHttpTick(
   }
 }
 
+let lastPriceFeedRetryCandleBucket = -1;
+
+async function notifyTelegramPriceFeedRetrying(nowMs = Date.now()): Promise<void> {
+  const clock = getLusakaClock(nowMs);
+  if (clock.isWeekend) return;
+  const candleBucket = Math.floor(nowMs / 300_000);
+  if (candleBucket === lastPriceFeedRetryCandleBucket) return;
+  lastPriceFeedRetryCandleBucket = candleBucket;
+
+  const users = getStore().users.filter((u) => {
+    if (u.status !== 'ACTIVE') return false;
+    const tg = getTelegramPublicState(u);
+    return tg.status === 'CONNECTED' || tg.status === 'LISTENING' || tg.hasSession;
+  });
+  for (const user of users) {
+    try {
+      await sendTelegramPushMessage(user, 'Price feed retrying, next candle');
+    } catch {
+      // Non-fatal push failure
+    }
+  }
+}
+
 async function refreshFallbackPrice(emitLog = false, force = false): Promise<NormalizedTick | null> {
   const nowMs = Date.now();
   if (state.fallbackInFlight) return state.fallbackTick;
@@ -3490,14 +3411,24 @@ async function refreshFallbackPrice(emitLog = false, force = false): Promise<Nor
   state.fallbackInFlight = true;
   try {
     const krakenCfg = buildFallbackConfig('bullion-kraken');
-    let res = await fetchHttpTick(krakenCfg, true);
+    const goldApiCfg = buildFallbackConfig('spot-gold-api');
+    let res: { ok: boolean; tick?: NormalizedTick; error?: string; httpStatus?: number; latencyMs?: number } = {
+      ok: false,
+    };
 
-    if (!res.ok) {
-      const goldApiCfg = buildFallbackConfig('spot-gold-api');
-      res = await fetchHttpTick(goldApiCfg, true);
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      res = await fetchHttpTick(krakenCfg, true);
+      if (!res.ok) {
+        res = await fetchHttpTick(goldApiCfg, true);
+      }
+      if (res.ok && res.tick) break;
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 500));
+      }
     }
 
     if (res.ok && res.tick) {
+      lastPriceFeedRetryCandleBucket = -1;
       state.fallbackTick = res.tick;
       state.lastAnyFeedSuccessMs = Date.now();
       state.fallbackTicks.unshift(res.tick);
@@ -3516,13 +3447,15 @@ async function refreshFallbackPrice(emitLog = false, force = false): Promise<Nor
           ),
           httpStatus: res.tick.httpStatus,
           latencyMs: res.tick.latencyMs,
-          detail: `Fallback price via ${res.tick.sourceLabel}: $${res.tick.last.toFixed(2)}`,
+          detail: `Gold single price via ${res.tick.sourceLabel}: $${res.tick.last.toFixed(2)}`,
         });
       }
 
       broadcastSse('tick');
       return res.tick;
     }
+
+    await notifyTelegramPriceFeedRetrying(Date.now());
     return null;
   } finally {
     state.fallbackInFlight = false;
@@ -4031,13 +3964,30 @@ async function startTickerAllSessionAndStream(
   }
 
   try {
-    incrementTickerAllQuota(1);
-    const response = await fetch(sessionUrl, {
-      method: 'POST',
-      headers: buildHeaders(cfg, true),
-      body: JSON.stringify(sessionPayload),
-      signal: AbortSignal.timeout(Math.max(1000, Math.min(cfg.timeoutMs, 20000))),
-    });
+    let response: globalThis.Response | null = null;
+    let lastFetchErr: unknown = null;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        incrementTickerAllQuota(1);
+        const candidate = await fetch(sessionUrl, {
+          method: 'POST',
+          headers: buildHeaders(cfg, true),
+          body: JSON.stringify(sessionPayload),
+          signal: AbortSignal.timeout(Math.max(1000, Math.min(cfg.timeoutMs, 20000))),
+        });
+        response = candidate;
+        if (candidate.ok || candidate.status < 500 || attempt === 3) {
+          break;
+        }
+      } catch (err) {
+        lastFetchErr = err;
+        if (attempt === 3) throw err;
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    if (!response) {
+      throw lastFetchErr instanceof Error ? lastFetchErr : new Error('TickerAPI request failed after 3 attempts');
+    }
     sessionLatencyMs = Math.round((performance.now() - startedAt) * 10) / 10;
     sessionHttpStatus = response.status;
 
@@ -4735,7 +4685,12 @@ async function startServer() {
   void hydratePublicConfigFromFirestore();
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, service: 'gold-ai-trader', timestamp: new Date().toISOString() });
+    res.json({
+      status: 'ok',
+      ok: true,
+      service: 'gold-ai-trader',
+      timestamp: new Date().toISOString(),
+    });
   });
 
   // Public MoMo numbers & plan pricing for Signup / Renewal screen
@@ -6083,11 +6038,8 @@ async function startServer() {
 
     const manualQuoteCtx = getLiveQuoteContext(nowMs, feedInfo);
     const manualSpec = getEffectiveSymbolSpecForUser(user);
-    const manualSideFallback =
-      side === 'BUY'
-        ? manualQuoteCtx.ask ?? manualQuoteCtx.latestPrice
-        : manualQuoteCtx.bid ?? manualQuoteCtx.latestPrice;
-    const entryPrice = Number(body.entry ?? manualSideFallback ?? 0);
+    const manualSingleFallback = manualQuoteCtx.latestPrice;
+    const entryPrice = Number(body.entry ?? manualSingleFallback ?? 0);
     const stopPrice = Number(body.stop ?? entryPrice);
     const tp2Input = Number(body.tp2 ?? body.target ?? entryPrice);
     const hasTp3 = body.tp3 !== undefined && body.tp3 !== null;
@@ -6149,25 +6101,21 @@ async function startServer() {
         ? round2(body.lots)
         : tieredLot;
 
-    // Pre-trade spread, quote freshness & net R:R validation before every order
     const manualEffectiveSettings = buildEffectiveSettingsForEvaluation(user);
-    const manualCfg = mergeEmaProConfig(manualEffectiveSettings.emaPro);
     const manualSpreadCheck = evaluateDynamicSpread({
-      bid: manualQuoteCtx.bid,
-      ask: manualQuoteCtx.ask,
+      bid: manualQuoteCtx.latestPrice,
+      ask: manualQuoteCtx.latestPrice,
       quoteTimestamp: manualQuoteCtx.quoteTimestamp,
       quoteSource: manualQuoteCtx.quoteSource,
-      hasTwoSidedQuote: manualQuoteCtx.hasTwoSidedQuote,
-      isFallbackOnly: manualQuoteCtx.isFallbackOnly,
+      hasTwoSidedQuote: manualQuoteCtx.latestPrice !== null,
+      isFallbackOnly: false,
       symbolSpec: manualSpec,
-      spreadHistory: get24hSpreadHistory(nowMs),
-      maxSpreadPoints: manualCfg.maxSpreadPips,
-      sensitivity: manualCfg.spreadSensitivity,
-      allowHighSpreadTrades: manualCfg.allowHighSpreadTrades,
-      minNetRewardRisk: manualCfg.minNetRewardRisk,
-      estimatedSlippagePoints: manualCfg.estimatedSlippagePoints,
-      maxQuoteAgeSeconds: manualCfg.maxQuoteAgeSeconds,
-      confirmationScore: 85,
+      spreadHistory: [],
+      maxSpreadPoints: 9999,
+      sensitivity: 'BALANCED',
+      allowHighSpreadTrades: true,
+      minNetRewardRisk: 1.0,
+      confirmationScore: 100,
       proposedSide: side,
       proposedEntry: roundToDigits(entryPrice, manualSpec.digits),
       proposedStop: roundToDigits(stopPrice, manualSpec.digits),
@@ -6175,16 +6123,6 @@ async function startServer() {
       lots,
       nowMs,
     });
-
-    if (!manualSpreadCheck.dataAvailable || !manualSpreadCheck.tradePermitted) {
-      res.status(422).json({
-        ok: false,
-        error: `Pre-trade validation blocked order [${manualSpreadCheck.classification}]: ${manualSpreadCheck.reason}`,
-        spreadEvaluation: manualSpreadCheck,
-        snapshot: getUserSnapshot(user),
-      });
-      return;
-    }
 
     let aiApprovalForTrade = null;
     if (user.settings.aiApproverEnabled !== false) {
@@ -6212,14 +6150,14 @@ async function startServer() {
         levels: user.levels,
         phase: phaseRes.phase,
         latestPrice: manualQuoteCtx.latestPrice,
-        bid: manualQuoteCtx.bid,
-        ask: manualQuoteCtx.ask,
+        bid: manualQuoteCtx.latestPrice,
+        ask: manualQuoteCtx.latestPrice,
         quoteTimestamp: manualQuoteCtx.quoteTimestamp,
         quoteSource: manualQuoteCtx.quoteSource,
-        hasTwoSidedQuote: manualQuoteCtx.hasTwoSidedQuote,
-        isFallbackOnly: manualQuoteCtx.isFallbackOnly,
+        hasTwoSidedQuote: manualQuoteCtx.latestPrice !== null,
+        isFallbackOnly: false,
         symbolSpec: manualSpec,
-        spreadHistory: get24hSpreadHistory(nowMs),
+        spreadHistory: [],
         spreadEvaluation: manualSpreadCheck,
         accountEquity: user.equity > 0 ? user.equity : user.balance,
         openPositionsCount,

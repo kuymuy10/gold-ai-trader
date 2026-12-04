@@ -79,10 +79,10 @@ export function TradeLogView({
   const settings = bot?.settings;
   const isWeekend = Boolean(bot?.isWeekend);
   const priceDigits = snapshot.bot?.symbolSpec?.digits ?? snapshot.latestTick?.digits ?? 2;
-  const liveBid = snapshot.latestTick?.hasTwoSidedQuote ? snapshot.latestTick.bid : null;
-  const liveAsk = snapshot.latestTick?.hasTwoSidedQuote ? snapshot.latestTick.ask : null;
   const livePrice =
     snapshot.latestTick?.last ?? snapshot.fallbackTick?.last ?? 0;
+  const liveBid = livePrice > 0 ? livePrice : null;
+  const liveAsk = livePrice > 0 ? livePrice : null;
 
   const [activeSectionTab, setActiveSectionTab] = useState<'trades' | 'signals' | 'orders' | 'risk'>('trades');
   const [session, setSession] = useState<TradingSessionTag>(
@@ -391,9 +391,7 @@ export function TradeLogView({
             </h2>
           </div>
           <span className="text-xs font-mono text-slate-400">
-            {liveBid !== null && liveAsk !== null
-              ? `Bid $${liveBid.toFixed(priceDigits)} · Ask $${liveAsk.toFixed(priceDigits)}`
-              : `Live Ref: ${livePrice > 0 ? `$${livePrice.toFixed(priceDigits)}` : '—'}`}
+            {livePrice > 0 ? `Live Gold Price: $${livePrice.toFixed(priceDigits)}` : 'Live Ref: —'}
           </span>
         </div>
 

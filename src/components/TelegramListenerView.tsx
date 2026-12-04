@@ -735,7 +735,7 @@ export function TelegramListenerView({
                 <strong className="text-slate-100 block">
                   Auto-Trade Parsed Signals
                 </strong>
-                Forward valid parsed setups automatically to your existing Auto-Trading module (Gemini AI, spread checks, risk guard &amp; MT5 execution). Normal chat messages are never traded.
+                Forward valid parsed setups automatically to your existing Auto-Trading module (Gemini AI confirmation, risk guard &amp; MT5 execution). Normal chat messages are never traded.
               </span>
             </label>
 
@@ -772,7 +772,7 @@ export function TelegramListenerView({
             <div className="rounded-lg border border-white/8 bg-[#0B0F17] p-3 font-mono text-[11px] text-slate-300 space-y-1 overflow-x-auto">
               <div><span className="text-[#E5B85C]">TELEGRAM_API_ID</span>=your_api_id</div>
               <div><span className="text-[#E5B85C]">TELEGRAM_API_HASH</span>=your_api_hash</div>
-              <div><span className="text-[#E5B85C]">TELEGRAM_PHONE_NUMBER</span>=+260...</div>
+              <div><span className="text-[#E5B85C]">TELEGRAM_PHONE_NUMBER</span>=+260... <span className="text-slate-500">(or TELEGRAM_PHONE)</span></div>
               <div><span className="text-[#E5B85C]">TELEGRAM_CHANNEL</span>=@channel_or_-100id</div>
               <div><span className="text-[#E5B85C]">TELEGRAM_SESSION_STRING</span>=optional_saved_session</div>
               <div><span className="text-slate-400">KEY_ENCRYPTION_SECRET</span>=32_char_random_secret</div>

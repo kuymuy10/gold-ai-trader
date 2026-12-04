@@ -87,11 +87,10 @@ Evaluate the trade candidate objectively using measurable evidence across all cr
 6. Non-repainting SMC confirmation (Liquidity Sweep, BOS, CHoCH, Order Block, FVG — reversal setups require sweep + CHoCH; continuation setups require relevant bullish/bearish SMC structure; do NOT require all SMC elements simultaneously)
 7. Confirmation candle strength on closed M5 candle
 8. ATR(14) & market volatility
-9. Spread filter compliance
-10. High-impact USD news risk
-11. Swing + ATR Stop-Loss distance suitability
-12. Reward-to-Risk ratio (minimum 1:2 to TP2)
-13. Existing open positions & daily/session risk limits
+9. Timeframe & high-impact USD news risk
+10. Swing + ATR Stop-Loss distance suitability
+11. Reward-to-Risk ratio (minimum 1:2 to TP2)
+12. Existing open positions & daily/session risk limits
 
 Return decision as ONE of:
 - APPROVED (when confidence >= configured threshold and measurable evidence supports either a valid Continuation or valid Reversal setup with sound risk/R:R)
@@ -122,7 +121,7 @@ const APPROVAL_RESPONSE_SCHEMA = {
     ruleAudit: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
-      description: '5 to 8 concise audit bullets covering Setup Type, Trend/EMA, Stoch, SMC, Volatility/Spread, SL/R:R, and Risk Controls.',
+      description: '5 to 8 concise audit bullets covering Setup Type, Trend/EMA, Stoch, SMC, Volatility, SL/R:R, and Risk Controls.',
     },
   },
   required: ['decision', 'approved', 'confidencePct', 'summary', 'ruleAudit'],
@@ -199,42 +198,6 @@ export function enforceHardRiskChecks(params: ReviewTradeWithGeminiParams): {
       reason: `Reward-to-risk (${actualRr.toFixed(2)}:1) is below configured minimum (${cfg.minRewardRisk}:1)`,
     };
   }
-  if (params.emaPro?.spreadEvaluation) {
-    const spEval = params.emaPro.spreadEvaluation;
-    if (!spEval.dataAvailable || spEval.classification === 'DATA_UNAVAILABLE') {
-      return {
-        hardStatus: 'REJECTED',
-        reason: `DATA UNAVAILABLE: ${spEval.reason} — AI cannot override quote-freshness safeguard`,
-      };
-    }
-    if (spEval.classification === 'ABNORMAL' || spEval.classification === 'EXCESSIVE') {
-      return {
-        hardStatus: 'REJECTED',
-        reason: `Spread classified as ${spEval.classification} (${spEval.spreadPoints?.toFixed(1) ?? '?'}p) — AI cannot override spread protection`,
-      };
-    }
-    if (!spEval.tradePermitted) {
-      return {
-        hardStatus: 'REJECTED',
-        reason: `Dynamic spread filter blocked trade [${spEval.classification}]: ${spEval.reason}`,
-      };
-    }
-    if (
-      spEval.costBreakdown &&
-      spEval.costBreakdown.netRr !== null &&
-      spEval.costBreakdown.netRr < cfg.minNetRewardRisk
-    ) {
-      return {
-        hardStatus: 'REJECTED',
-        reason: `Net R:R (${spEval.costBreakdown.netRr.toFixed(2)}:1) after transaction costs is below minimum (${cfg.minNetRewardRisk}:1)`,
-      };
-    }
-  } else if (params.emaPro && !params.emaPro.spreadAllowed) {
-    return {
-      hardStatus: 'REJECTED',
-      reason: `Spread (${params.emaPro.spreadPips}p) exceeds maximum ${cfg.maxSpreadPips}p`,
-    };
-  }
   if (params.emaPro && params.emaPro.marketCondition === 'LOW_DATA') {
     return {
       hardStatus: 'WAITING FOR CONFIRMATION',
@@ -281,7 +244,7 @@ export async function reviewTradeWithGeminiApprover(
         summary: `${hardCheck.hardStatus}: ${hardCheck.reason}`,
         ruleAudit: [
           `Hard Risk Gate: ${hardCheck.reason}`,
-          'Policy: AI cannot override risk, spread, news, or missing-data controls',
+          'Policy: AI cannot override risk, news, or missing-candle controls',
         ],
         errorMessage: null,
       },
@@ -379,20 +342,6 @@ export async function reviewTradeWithGeminiApprover(
       m15Smc: params.emaPro?.m15Smc ?? null,
       pullbackToEma: params.emaPro?.pullbackToEma,
       confirmationCandle: params.emaPro?.confirmationCandle,
-      spreadPips: params.emaPro?.spreadPips,
-      dynamicSpread: params.emaPro?.spreadEvaluation
-        ? {
-            classification: params.emaPro.spreadEvaluation.classification,
-            spreadPoints: params.emaPro.spreadEvaluation.spreadPoints,
-            bid: params.emaPro.spreadEvaluation.bid,
-            ask: params.emaPro.spreadEvaluation.ask,
-            digits: params.emaPro.symbolSpec?.digits ?? 2,
-            pointSize: params.emaPro.symbolSpec?.pointSize ?? 0.01,
-            stats1h: params.emaPro.spreadEvaluation.stats1h,
-            stats24h: params.emaPro.spreadEvaluation.stats24h,
-            costBreakdown: params.emaPro.spreadEvaluation.costBreakdown,
-          }
-        : null,
       atrPips: params.emaPro?.atrPips,
       engineSignalReason: params.activeSignal.reason,
       engineConditions: params.activeSignal.conditions,

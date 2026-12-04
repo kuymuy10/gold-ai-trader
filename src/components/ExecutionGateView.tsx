@@ -121,7 +121,7 @@ export function ExecutionGateView({
   const recentOrders = (bot?.tradeOrders ?? []).slice(0, 10);
   const recentNotifications = (bot?.notifications ?? []).slice(0, 8);
 
-  const emaSpreadOk = emaPro ? emaPro.spreadAllowed : false;
+  const emaAtrOk = Boolean(emaPro?.m5?.atr !== null && emaPro?.m5?.atr !== undefined);
   const emaMultiTfOk = Boolean(
     emaPro &&
       emaPro.h1.emaBias !== 'NEUTRAL' &&
@@ -161,10 +161,10 @@ export function ExecutionGateView({
         : 'Scanning SMC',
     },
     {
-      name: `4. Spread, ATR (${emaCfg.atrPeriod}) Volatility & News Filter`,
-      requirement: `Spread ≤ ${emaCfg.maxSpreadPips}p, valid ATR buffer, and USD news clear (±${settings?.newsClearanceMins ?? 60}m)`,
-      passed: emaSpreadOk && newsClear,
-      observed: `Spread ${emaPro?.spreadPips !== null && emaPro?.spreadPips !== undefined ? `${emaPro.spreadPips.toFixed(1)}p` : 'N/A'} · ${newsClear ? 'News Clear' : `Blocked: ${bot?.newsStatus?.blockingEvent?.title ?? 'USD News'}`}`,
+      name: `4. ATR (${emaCfg.atrPeriod}) Volatility & News Filter`,
+      requirement: `Valid ATR volatility buffer and USD news clear (±${settings?.newsClearanceMins ?? 60}m)`,
+      passed: emaAtrOk && newsClear,
+      observed: `ATR ${emaPro?.m5?.atr !== null && emaPro?.m5?.atr !== undefined ? `$${emaPro.m5.atr.toFixed(2)}` : 'Syncing'} · ${newsClear ? 'News Clear' : `Blocked: ${bot?.newsStatus?.blockingEvent?.title ?? 'USD News'}`}`,
     },
     {
       name: `5. Risk Limits (${(settings?.riskPercent ?? 0.5).toFixed(1)}% Risk · ${maxLosses} Streak · ${emaCfg.maxTradesPerSession}/Sess · ${maxTrades}/Day)`,
@@ -299,7 +299,7 @@ export function ExecutionGateView({
               EMA STOCHASTIC PRO Pre-Flight Gate (7-Step Order)
             </h2>
             <p className="mt-1.5 text-sm text-slate-400">
-              Gate Order: TickerAll MT5 Feed → H1/M15/M5 EMA Alignment &amp; Non-Chop → Stochastic (14,3,3) + SMC Setup → Spread ≤ {emaCfg.maxSpreadPips}p &amp; News → Equity Risk ({(settings?.riskPercent ?? 0.5).toFixed(1)}%, Max {emaCfg.maxSimultaneousPositions} Open, {maxLosses}-Loss Pause) → Execution Lock → Gemini AI Gate ({emaCfg.aiConfidenceThreshold}%).
+              Gate Order: TickerAll MT5 Feed → H1/M15/M5 EMA Alignment &amp; Non-Chop → Stochastic (14,3,3) + SMC Setup → ATR &amp; USD News → Equity Risk ({(settings?.riskPercent ?? 0.5).toFixed(1)}%, Max {emaCfg.maxSimultaneousPositions} Open, {maxLosses}-Loss Pause) → Execution Lock → Gemini AI Gate ({emaCfg.aiConfidenceThreshold}%).
             </p>
           </div>
           <div className="text-right">

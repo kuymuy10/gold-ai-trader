@@ -540,16 +540,16 @@ export function ConnectionWorkspace({
         </div>
 
         <div className="p-4">
-          <p className="text-xs text-slate-400">Bid / Ask & Spread</p>
+          <p className="text-xs text-slate-400">Single Gold Price</p>
           <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-slate-50">
             {displayTick
-              ? `${displayTick.bid.toFixed(2)} / ${displayTick.ask.toFixed(2)}`
+              ? `$${displayTick.last.toFixed(displayTick.digits ?? 2)}`
               : '—'}
           </p>
           <p className="mt-1 text-xs text-slate-400 font-mono tabular-nums">
             {displayTick
-              ? `Spread $${displayTick.spread.toFixed(2)} (${displayTick.spreadBps.toFixed(1)} bps)${isFallbackDisplay ? ' · Fallback' : ''}`
-              : 'Normalized orderbook top'}
+              ? `Unified Entry & Exit${isFallbackDisplay ? ' · Fallback' : ''}`
+              : 'TickerAPI close / spot feed'}
           </p>
         </div>
 
@@ -596,7 +596,7 @@ export function ConnectionWorkspace({
           </div>
           {isFallbackDisplay && displayTick && (
             <span className="text-xs text-slate-300">
-              Showing {displayTick.sourceLabel} bid/ask until next live tick arrives.
+              Showing {displayTick.sourceLabel} price until next live tick arrives.
             </span>
           )}
         </div>
@@ -614,7 +614,7 @@ export function ConnectionWorkspace({
           </div>
           <span className="text-xs text-amber-300">
             {isFallbackDisplay && displayTick
-              ? `Displaying real bid/ask from ${displayTick.sourceLabel} until TickerAll WebSocket delivers a tick.`
+              ? `Displaying real price from ${displayTick.sourceLabel} until TickerAll WebSocket delivers a tick.`
               : 'Verify Broker Server, MT5 Account Number, and TICKERALL_API_KEY.'}
           </span>
         </div>
@@ -1332,9 +1332,7 @@ export function ConnectionWorkspace({
                       <th className="py-2.5 px-3 font-mono">Seq</th>
                       <th className="py-2.5 px-3">Time</th>
                       <th className="py-2.5 px-3">Source</th>
-                      <th className="py-2.5 px-3 text-right">Bid</th>
-                      <th className="py-2.5 px-3 text-right">Ask</th>
-                      <th className="py-2.5 px-3 text-right">Spread</th>
+                      <th className="py-2.5 px-3 text-right">Gold Price</th>
                       <th className="py-2.5 px-3 text-right">Latency</th>
                       <th className="py-2.5 px-3 text-right">Status</th>
                     </tr>
@@ -1355,13 +1353,7 @@ export function ConnectionWorkspace({
                           {tick.isFallback ? `Fallback · ${tick.sourceLabel}` : tick.symbol}
                         </td>
                         <td className="px-3 text-right text-slate-200">
-                          {tick.bid.toFixed(2)}
-                        </td>
-                        <td className="px-3 text-right text-slate-200">
-                          {tick.ask.toFixed(2)}
-                        </td>
-                        <td className="px-3 text-right text-slate-400">
-                          {tick.spread.toFixed(2)}
+                          ${tick.last.toFixed(tick.digits ?? 2)}
                         </td>
                         <td className="px-3 text-right text-emerald-400">
                           {tick.latencyMs.toFixed(1)} ms
