@@ -170,14 +170,76 @@ function formatTelegramError(err: unknown): string {
   return code || 'Telegram connection failed';
 }
 
+function ensureTelegramGlobalProcessHandlers(): void {
+  if (process.listenerCount('unhandledRejection') === 0) {
+    process.on('unhandledRejection', (reason) => {
+      console.error('[Telegram UnhandledRejection]', reason);
+    });
+  }
+  if (process.listenerCount('uncaughtException') === 0) {
+    process.on('uncaughtException', (err) => {
+      console.error('[Telegram UncaughtException]', err);
+    });
+  }
+}
+
+export function extractSafeTelegramText(msg: unknown): string | null {
+  if (!msg || typeof msg !== 'object') return null;
+  const rec = msg as {
+    photo?: unknown;
+    sticker?: unknown;
+    message?: unknown;
+    text?: unknown;
+    media?: {
+      className?: unknown;
+      photo?: unknown;
+      sticker?: unknown;
+      document?: { attributes?: Array<{ className?: unknown }> };
+    } | null;
+  };
+
+  if (rec.photo || rec.sticker) return null;
+  const media = rec.media;
+  if (media && typeof media === 'object') {
+    if (
+      media.className === 'MessageMediaPhoto' ||
+      Boolean(media.photo) ||
+      Boolean(media.sticker)
+    ) {
+      return null;
+    }
+    const attrs = media.document?.attributes;
+    if (
+      Array.isArray(attrs) &&
+      attrs.some((attr) => attr?.className === 'DocumentAttributeSticker')
+    ) {
+      return null;
+    }
+  }
+
+  const rawText =
+    typeof rec.message === 'string'
+      ? rec.message
+      : typeof rec.text === 'string'
+        ? rec.text
+        : '';
+  const trimmed = rawText.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 function createGramClient(sessionString: string, apiId: number, apiHash: string): TelegramClient {
+  ensureTelegramGlobalProcessHandlers();
   const silentLogger = new Logger(LogLevel.NONE);
-  return new TelegramClient(new StringSession(sessionString), apiId, apiHash, {
+  const client = new TelegramClient(new StringSession(sessionString), apiId, apiHash, {
     connectionRetries: 5,
     retryDelay: 1500,
     autoReconnect: true,
     baseLogger: silentLogger,
   });
+  client.onError = async (err) => {
+    console.error('[Telegram client error]', err);
+  };
+  return client;
 }
 
 function detachMessageHandler(rt: TelegramUserRuntime): void {
@@ -741,10 +803,9 @@ export async function startListeningTelegramUser(user: StoredUser): Promise<{
 
     const handler = async (event: NewMessageEvent) => {
       try {
-        const msg = event.message;
-        if (!msg) return;
-        const msgText = (msg.message || msg.text || '').trim();
-        if (!msgText) return;
+        const msg = event?.message;
+        const msgText = extractSafeTelegramText(msg);
+        if (!msg || !msgText) return;
 
         // Verify message belongs to the configured channel
         const rawChatId = event.chatId !== undefined && event.chatId !== null ? String(event.chatId) : '';
@@ -762,12 +823,15 @@ export async function startListeningTelegramUser(user: StoredUser): Promise<{
         const freshCfg = ensureUserTelegramConfig(freshUser);
         if (!freshCfg.desiredListening) return;
 
+        const messageId = typeof msg.id === 'number' ? msg.id : 0;
         const existingList = freshUser.telegramMessages || [];
-        const duplicate = existingList.some(
-          (m) =>
-            m.telegramMessageId === msg.id &&
-            m.channelId === resolved.canonicalId
-        );
+        const duplicate =
+          messageId > 0 &&
+          existingList.some(
+            (m) =>
+              m.telegramMessageId === messageId &&
+              m.channelId === resolved.canonicalId
+          );
         if (duplicate) return;
 
         const nowIso = new Date().toISOString();
@@ -789,8 +853,8 @@ export async function startListeningTelegramUser(user: StoredUser): Promise<{
         }
 
         const record: TelegramChannelMessage = {
-          id: `tg-${resolved.canonicalId}-${msg.id}-${Date.now()}`,
-          telegramMessageId: msg.id,
+          id: `tg-${resolved.canonicalId}-${messageId}-${Date.now()}`,
+          telegramMessageId: messageId,
           channelId: resolved.canonicalId,
           channelTitle: resolved.title,
           text: msgText.slice(0, 4000),
@@ -821,7 +885,7 @@ export async function startListeningTelegramUser(user: StoredUser): Promise<{
           }
         }
       } catch (err) {
-        console.error('[Telegram NewMessage handler error]', err);
+        console.error('[Telegram NewMessage handler error] Skipping message:', err);
       }
     };
 

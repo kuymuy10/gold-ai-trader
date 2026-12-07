@@ -679,7 +679,7 @@ function buildEffectiveSettingsForEvaluation(user: StoredUser): StrategySettings
 }
 
 function getLiveQuoteContext(
-  nowMs = Date.now(),
+  _nowMs = Date.now(),
   feedInfo?: ReturnType<typeof getProxyFeedInfo>
 ): {
   tick: NormalizedTick | null;
@@ -3486,6 +3486,8 @@ function closeTickerAllSocket() {
   if (state.activeWs) {
     try {
       state.activeWs.removeAllListeners();
+      // Keep a no-op error listener so closing a CONNECTING socket cannot emit an unhandled 'error' event
+      state.activeWs.on('error', () => {});
       if (
         state.activeWs.readyState === WebSocket.OPEN ||
         state.activeWs.readyState === WebSocket.CONNECTING
@@ -4129,28 +4131,37 @@ async function startTickerAllSessionAndStream(
       const waitTimer = setTimeout(async () => {
         if (settled) return;
         settled = true;
-        clearWsEscalationTimers();
-        if (!accountFrameReceived) {
-          clearAccountWsFallbackTimer();
-          await fetchTickerAllAccountInfo(cfg, sessionId, jsonPayload, true);
+        try {
+          clearWsEscalationTimers();
+          if (!accountFrameReceived) {
+            clearAccountWsFallbackTimer();
+            await fetchTickerAllAccountInfo(cfg, sessionId, jsonPayload, true);
+          }
+          const msg = lastWsSignalMessage || 'TickerAll WS awaiting live GOLD tick frame.';
+          state.failedProbes += 1;
+          state.lastError = msg;
+          if (probeMode) {
+            closeTickerAllSocket();
+            state.status = 'error';
+          } else {
+            state.status = 'connecting';
+          }
+          await refreshFallbackPrice(true);
+          broadcastSse('status');
+          resolve({
+            ok: false,
+            error: msg,
+            httpStatus: sessionHttpStatus ?? undefined,
+            latencyMs: sessionLatencyMs,
+          });
+        } catch (err) {
+          resolve({
+            ok: false,
+            error: err instanceof Error ? err.message : 'TickerAll WS wait timeout error',
+            httpStatus: sessionHttpStatus ?? undefined,
+            latencyMs: sessionLatencyMs,
+          });
         }
-        const msg = lastWsSignalMessage || 'TickerAll WS awaiting live GOLD tick frame.';
-        state.failedProbes += 1;
-        state.lastError = msg;
-        if (probeMode) {
-          closeTickerAllSocket();
-          state.status = 'error';
-        } else {
-          state.status = 'connecting';
-        }
-        await refreshFallbackPrice(true);
-        broadcastSse('status');
-        resolve({
-          ok: false,
-          error: msg,
-          httpStatus: sessionHttpStatus ?? undefined,
-          latencyMs: sessionLatencyMs,
-        });
       }, waitWindowMs);
 
       ws.on('open', () => {
@@ -4369,29 +4380,34 @@ async function startTickerAllSessionAndStream(
       });
 
       ws.on('error', async (err) => {
-        clearWsEscalationTimers();
-        clearAccountWsFallbackTimer();
-        clearQuietMarketTimer();
-        clearWsHeartbeatTimer();
         const errMsg = `WebSocket error: ${err.message}`;
-        state.failedProbes += 1;
-        state.lastError = errMsg;
-        state.status = 'error';
-        state.connectedSince = null;
-        state.sessionInfo.wsReadyState = 'closed';
-        state.sessionInfo.tickConfirmed = false;
-        state.sessionInfo.subscribedConfirmed = false;
-        await refreshFallbackPrice(true);
-        broadcastSse('status');
-        if (getStore().tickerAllMaster.desiredConnected && !getLusakaClock().isWeekend) {
-          setTimeout(() => {
-            void ensureMasterFeedConnected(false);
-          }, 4000);
-        }
-        if (!settled) {
-          settled = true;
-          clearTimeout(waitTimer);
-          resolve({ ok: false, error: errMsg });
+        try {
+          clearWsEscalationTimers();
+          clearAccountWsFallbackTimer();
+          clearQuietMarketTimer();
+          clearWsHeartbeatTimer();
+          state.failedProbes += 1;
+          state.lastError = errMsg;
+          state.status = 'error';
+          state.connectedSince = null;
+          state.sessionInfo.wsReadyState = 'closed';
+          state.sessionInfo.tickConfirmed = false;
+          state.sessionInfo.subscribedConfirmed = false;
+          await refreshFallbackPrice(true);
+          broadcastSse('status');
+          if (getStore().tickerAllMaster.desiredConnected && !getLusakaClock().isWeekend) {
+            setTimeout(() => {
+              void ensureMasterFeedConnected(false);
+            }, 4000);
+          }
+        } catch (handlerErr) {
+          console.error('[TickerAll WS error handler]', handlerErr);
+        } finally {
+          if (!settled) {
+            settled = true;
+            clearTimeout(waitTimer);
+            resolve({ ok: false, error: errMsg });
+          }
         }
       });
 
@@ -4503,55 +4519,59 @@ function stopFallbackLoop() {
 function startFallbackLoop() {
   stopFallbackLoop();
   state.fallbackTimer = setInterval(() => {
-    const nowMs = Date.now();
-    const isWknd = getLusakaClock(nowMs).isWeekend;
-    const s = getStore();
+    try {
+      const nowMs = Date.now();
+      const isWknd = getLusakaClock(nowMs).isWeekend;
+      const s = getStore();
 
-    // If primary TickerAll WS stalled for >=15s during active trading hours, mark stalled & auto-retry
-    if (
-      state.sessionInfo.tickConfirmed &&
-      !isWknd &&
-      state.lastPrimaryTickMs > 0 &&
-      nowMs - state.lastPrimaryTickMs >= FEED_STALE_PAUSE_MS
-    ) {
-      state.sessionInfo.tickConfirmed = false;
-      state.latestTick = null;
-      state.lastError = 'Feed Paused - Reconnecting...';
-      if (s.tickerAllMaster.desiredConnected) {
-        void ensureMasterFeedConnected(false);
+      // If primary TickerAll WS stalled for >=15s during active trading hours, mark stalled & auto-retry
+      if (
+        state.sessionInfo.tickConfirmed &&
+        !isWknd &&
+        state.lastPrimaryTickMs > 0 &&
+        nowMs - state.lastPrimaryTickMs >= FEED_STALE_PAUSE_MS
+      ) {
+        state.sessionInfo.tickConfirmed = false;
+        state.latestTick = null;
+        state.lastError = 'Feed Paused - Reconnecting...';
+        if (s.tickerAllMaster.desiredConnected) {
+          void ensureMasterFeedConnected(false);
+        }
+      } else if (s.tickerAllMaster.desiredConnected && !isWknd && !masterConnectInFlight) {
+        const wsNotOpen = !state.activeWs || state.activeWs.readyState !== WebSocket.OPEN;
+        const connectingStuckSilent =
+          state.status === 'connecting' &&
+          !state.sessionInfo.tickConfirmed &&
+          nowMs - state.lastAutoReconnectAttemptMs >= 45_000;
+        const needsReconnect =
+          state.status === 'disconnected' ||
+          state.status === 'error' ||
+          (state.status === 'connected' && wsNotOpen) ||
+          connectingStuckSilent ||
+          (state.status === 'connecting' &&
+            (!state.activeWs ||
+              state.activeWs.readyState === WebSocket.CLOSED ||
+              state.activeWs.readyState === WebSocket.CLOSING) &&
+            nowMs - state.lastAutoReconnectAttemptMs >= 15_000);
+        if (needsReconnect) {
+          void ensureMasterFeedConnected(false);
+        }
       }
-    } else if (s.tickerAllMaster.desiredConnected && !isWknd && !masterConnectInFlight) {
-      const wsNotOpen = !state.activeWs || state.activeWs.readyState !== WebSocket.OPEN;
-      const connectingStuckSilent =
-        state.status === 'connecting' &&
-        !state.sessionInfo.tickConfirmed &&
-        nowMs - state.lastAutoReconnectAttemptMs >= 45_000;
-      const needsReconnect =
-        state.status === 'disconnected' ||
-        state.status === 'error' ||
-        (state.status === 'connected' && wsNotOpen) ||
-        connectingStuckSilent ||
-        (state.status === 'connecting' &&
-          (!state.activeWs ||
-            state.activeWs.readyState === WebSocket.CLOSED ||
-            state.activeWs.readyState === WebSocket.CLOSING) &&
-          nowMs - state.lastAutoReconnectAttemptMs >= 15_000);
-      if (needsReconnect) {
-        void ensureMasterFeedConnected(false);
+
+      // Clear stale frozen fallback price if ALL upstream feeds failed for >=15s on weekdays
+      if (isMasterFeedStale15s(nowMs) && (state.latestTick || state.fallbackTick)) {
+        state.latestTick = null;
+        state.fallbackTick = null;
+        state.sessionInfo.tickConfirmed = false;
+        state.lastError = 'Feed Paused - Reconnecting...';
+        broadcastSse('status');
       }
-    }
 
-    // Clear stale frozen fallback price if ALL upstream feeds failed for >=15s on weekdays
-    if (isMasterFeedStale15s(nowMs) && (state.latestTick || state.fallbackTick)) {
-      state.latestTick = null;
-      state.fallbackTick = null;
-      state.sessionInfo.tickConfirmed = false;
-      state.lastError = 'Feed Paused - Reconnecting...';
-      broadcastSse('status');
-    }
-
-    if (!state.sessionInfo.tickConfirmed) {
-      void refreshFallbackPrice(false);
+      if (!state.sessionInfo.tickConfirmed) {
+        void refreshFallbackPrice(false);
+      }
+    } catch (err) {
+      console.error('[Fallback loop error]', err);
     }
   }, 3000);
 }
@@ -6304,7 +6324,7 @@ async function startServer() {
         newEntry.executionMode === 'AUTO' ? 'Auto Execution' : 'Manual Execution'
       );
     }
-    if (newEntry.status === 'OPEN' && user.brokerConnected && user.brokerBridgeUrl.trim()) {
+    if (newEntry.status === 'OPEN' && user.brokerConnected && (user.brokerBridgeUrl || '').trim()) {
       const dispatchRes = await dispatchOrderToUserBroker(user, {
         symbol: newEntry.symbol || manualSpec.symbol || 'GOLD',
         side: newEntry.side,
@@ -6636,11 +6656,21 @@ async function startServer() {
   };
 
   app.post('/api/backtest/run', (req: Request, res: Response) => {
-    void handleRealBacktestRequest(req, res, false);
+    void handleRealBacktestRequest(req, res, false).catch((err) => {
+      console.error('[Backtest run error]', err);
+      if (!res.headersSent) {
+        res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Backtest failed' });
+      }
+    });
   });
 
   app.post('/api/backtest/refresh', (req: Request, res: Response) => {
-    void handleRealBacktestRequest(req, res, true);
+    void handleRealBacktestRequest(req, res, true).catch((err) => {
+      console.error('[Backtest refresh error]', err);
+      if (!res.headersSent) {
+        res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Backtest refresh failed' });
+      }
+    });
   });
 
   // --- TELEGRAM USER API SIGNAL LISTENER ROUTES (/api/telegram/*) ---
@@ -7495,64 +7525,72 @@ async function startServer() {
     void resumeTelegramListenersOnBoot();
     let lastBridgeSyncCycleMs = 0;
     proxyMarketState.clockTimer = setInterval(() => {
-      const nowMs = Date.now();
-      const currentBucketMs = Math.floor(nowMs / 900_000) * 900_000;
-      if (
-        proxyMarketState.currentCandle &&
-        proxyMarketState.currentCandle.openTimeMs < currentBucketMs
-      ) {
-        const finalized: M15Candle = { ...proxyMarketState.currentCandle, closed: true };
-        proxyMarketState.closedCandles = [
-          finalized,
-          ...proxyMarketState.closedCandles.filter((c) => c.openTimeMs !== finalized.openTimeMs),
-        ]
-          .sort((a, b) => b.openTimeMs - a.openTimeMs)
-          .slice(0, 120);
-        proxyMarketState.currentCandle = null;
-      }
-
-      const currentM5BucketMs = Math.floor(nowMs / 300_000) * 300_000;
-      if (
-        proxyMarketState.currentM5Candle &&
-        proxyMarketState.currentM5Candle.openTimeMs < currentM5BucketMs
-      ) {
-        const finalizedM5: M15Candle = { ...proxyMarketState.currentM5Candle, closed: true };
-        proxyMarketState.closedM5Candles = [
-          finalizedM5,
-          ...proxyMarketState.closedM5Candles.filter(
-            (c) => c.openTimeMs !== finalizedM5.openTimeMs
-          ),
-        ]
-          .sort((a, b) => b.openTimeMs - a.openTimeMs)
-          .slice(0, 240);
-        proxyMarketState.currentM5Candle = null;
-      }
-
-      const clock = getLusakaClock(nowMs);
-      const bucketKey = `${clock.dateLusaka}-${Math.floor(clock.minutes / 15)}`;
-      const price = getEffectiveProxyPrice();
-      refreshAllUserExpiries();
-      for (const user of getStore().users) {
-        if (user.status === 'ACTIVE' && user.feedAccess) {
-          evaluateUserOnProxyTick(user, price, nowMs);
+      try {
+        const nowMs = Date.now();
+        const currentBucketMs = Math.floor(nowMs / 900_000) * 900_000;
+        if (
+          proxyMarketState.currentCandle &&
+          proxyMarketState.currentCandle.openTimeMs < currentBucketMs
+        ) {
+          const finalized: M15Candle = { ...proxyMarketState.currentCandle, closed: true };
+          proxyMarketState.closedCandles = [
+            finalized,
+            ...proxyMarketState.closedCandles.filter((c) => c.openTimeMs !== finalized.openTimeMs),
+          ]
+            .sort((a, b) => b.openTimeMs - a.openTimeMs)
+            .slice(0, 120);
+          proxyMarketState.currentCandle = null;
         }
-      }
 
-      if (nowMs - lastBridgeSyncCycleMs >= 15_000) {
-        lastBridgeSyncCycleMs = nowMs;
-        syncUsersWithTickerAllAccountInfo();
+        const currentM5BucketMs = Math.floor(nowMs / 300_000) * 300_000;
+        if (
+          proxyMarketState.currentM5Candle &&
+          proxyMarketState.currentM5Candle.openTimeMs < currentM5BucketMs
+        ) {
+          const finalizedM5: M15Candle = { ...proxyMarketState.currentM5Candle, closed: true };
+          proxyMarketState.closedM5Candles = [
+            finalizedM5,
+            ...proxyMarketState.closedM5Candles.filter(
+              (c) => c.openTimeMs !== finalizedM5.openTimeMs
+            ),
+          ]
+            .sort((a, b) => b.openTimeMs - a.openTimeMs)
+            .slice(0, 240);
+          proxyMarketState.currentM5Candle = null;
+        }
+
+        const clock = getLusakaClock(nowMs);
+        const bucketKey = `${clock.dateLusaka}-${Math.floor(clock.minutes / 15)}`;
+        const price = getEffectiveProxyPrice();
+        refreshAllUserExpiries();
         for (const user of getStore().users) {
-          if (user.status === 'ACTIVE' && user.brokerConnected && user.brokerBridgeUrl.trim()) {
-            void syncUserBalanceFromBridge(user);
+          if (user.status === 'ACTIVE' && user.feedAccess) {
+            evaluateUserOnProxyTick(user, price, nowMs);
           }
         }
-      }
 
-      if (proxyMarketState.lastBroadcastKey !== bucketKey) {
-        proxyMarketState.lastBroadcastKey = bucketKey;
-        broadcastSse('status');
+        if (nowMs - lastBridgeSyncCycleMs >= 15_000) {
+          lastBridgeSyncCycleMs = nowMs;
+          syncUsersWithTickerAllAccountInfo();
+          for (const user of getStore().users) {
+            if (user.status === 'ACTIVE' && user.brokerConnected && (user.brokerBridgeUrl || '').trim()) {
+              void syncUserBalanceFromBridge(user);
+            }
+          }
+        }
+
+        if (proxyMarketState.lastBroadcastKey !== bucketKey) {
+          proxyMarketState.lastBroadcastKey = bucketKey;
+          broadcastSse('status');
+        }
+      } catch (err) {
+        console.error('[Clock tick loop error]', err);
       }
     }, 5000);
+  });
+
+  httpServer.on('error', (err) => {
+    console.error('[HTTP server error]', err);
   });
 
   const shutdown = () => {
@@ -7585,4 +7623,15 @@ async function startServer() {
   process.once('SIGINT', shutdown);
 }
 
-void startServer();
+process.on('unhandledRejection', (reason) => {
+  console.error('[UnhandledRejection]', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[UncaughtException]', err);
+});
+
+void startServer().catch((err) => {
+  console.error('[Server fatal boot error]', err);
+  process.exit(1);
+});
