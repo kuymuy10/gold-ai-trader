@@ -91,6 +91,18 @@ export function StrategySettingsView({
   const [newNewsTime, setNewNewsTime] = useState('15:30');
   const [newNewsImpact, setNewNewsImpact] = useState<'HIGH' | 'MEDIUM'>('HIGH');
 
+  const [emaDrafts, setEmaDrafts] = useState<
+    Record<'emaFast' | 'emaMid' | 'emaIntermediate' | 'emaMajor', string>
+  >(() => {
+    const initial = hydrateSettings(serverSettings).emaPro ?? DEFAULT_EMA_PRO_CONFIG;
+    return {
+      emaFast: String(initial.emaFast),
+      emaMid: String(initial.emaMid),
+      emaIntermediate: String(initial.emaIntermediate),
+      emaMajor: String(initial.emaMajor),
+    };
+  });
+
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [isSavingLevels, setIsSavingLevels] = useState(false);
   const [isTestingTelegramPush, setIsTestingTelegramPush] = useState(false);
@@ -101,7 +113,15 @@ export function StrategySettingsView({
   useEffect(() => {
     const nextSig = settingsSignature(serverSettings);
     if (!formDirty && nextSig !== lastServerSigRef.current) {
-      setForm(hydrateSettings(serverSettings));
+      const hydrated = hydrateSettings(serverSettings);
+      setForm(hydrated);
+      const nextEma = hydrated.emaPro ?? DEFAULT_EMA_PRO_CONFIG;
+      setEmaDrafts({
+        emaFast: String(nextEma.emaFast),
+        emaMid: String(nextEma.emaMid),
+        emaIntermediate: String(nextEma.emaIntermediate),
+        emaMajor: String(nextEma.emaMajor),
+      });
       lastServerSigRef.current = nextSig;
     }
   }, [serverSettings, formDirty]);
@@ -154,6 +174,59 @@ export function StrategySettingsView({
         [key]: value,
       },
     }));
+  };
+
+  const EMA_PERIOD_LIMITS: Record<
+    'emaFast' | 'emaMid' | 'emaIntermediate' | 'emaMajor',
+    { min: number; max: number }
+  > = {
+    emaFast: { min: 2, max: 50 },
+    emaMid: { min: 5, max: 100 },
+    emaIntermediate: { min: 10, max: 200 },
+    emaMajor: { min: 50, max: 400 },
+  };
+
+  const resolveEmaDraft = (
+    key: 'emaFast' | 'emaMid' | 'emaIntermediate' | 'emaMajor',
+    raw: string,
+    fallback: number
+  ): number => {
+    const trimmed = raw.trim();
+    if (!trimmed) return fallback;
+    const parsed = Math.round(Number(trimmed));
+    if (!Number.isFinite(parsed)) return fallback;
+    const { min, max } = EMA_PERIOD_LIMITS[key];
+    return Math.max(min, Math.min(max, parsed));
+  };
+
+  const handleEmaDraftChange = (
+    key: 'emaFast' | 'emaMid' | 'emaIntermediate' | 'emaMajor',
+    raw: string
+  ) => {
+    const cleaned = raw.replace(/[^\d]/g, '');
+    setFormDirty(true);
+    setEmaDrafts((prev) => ({ ...prev, [key]: cleaned }));
+    if (cleaned !== '') {
+      const parsed = Math.round(Number(cleaned));
+      const { min, max } = EMA_PERIOD_LIMITS[key];
+      if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+        setForm((prev) => ({
+          ...prev,
+          emaPro: {
+            ...mergeEmaProConfig(prev.emaPro),
+            [key]: parsed,
+          },
+        }));
+      }
+    }
+  };
+
+  const handleEmaDraftBlur = (key: 'emaFast' | 'emaMid' | 'emaIntermediate' | 'emaMajor') => {
+    const resolved = resolveEmaDraft(key, emaDrafts[key], emaPro[key]);
+    setEmaDrafts((prev) => ({ ...prev, [key]: String(resolved) }));
+    if (resolved !== emaPro[key]) {
+      handleEmaField(key, resolved);
+    }
   };
 
   const filterSwitches = mergeFilterSwitches(
@@ -213,6 +286,17 @@ export function StrategySettingsView({
       return;
     }
 
+    const committedEma = {
+      emaFast: resolveEmaDraft('emaFast', emaDrafts.emaFast, emaPro.emaFast),
+      emaMid: resolveEmaDraft('emaMid', emaDrafts.emaMid, emaPro.emaMid),
+      emaIntermediate: resolveEmaDraft(
+        'emaIntermediate',
+        emaDrafts.emaIntermediate,
+        emaPro.emaIntermediate
+      ),
+      emaMajor: resolveEmaDraft('emaMajor', emaDrafts.emaMajor, emaPro.emaMajor),
+    };
+
     setIsSavingSettings(true);
     try {
       const payload: StrategySettings = {
@@ -220,6 +304,7 @@ export function StrategySettingsView({
         strategyMode: 'EMA_STOCHASTIC_PRO',
         emaPro: {
           ...emaPro,
+          ...committedEma,
           filterSwitches,
         },
       };
@@ -228,6 +313,12 @@ export function StrategySettingsView({
         setSaveError(result.error || 'Failed to save strategy settings.');
         return;
       }
+      setEmaDrafts({
+        emaFast: String(committedEma.emaFast),
+        emaMid: String(committedEma.emaMid),
+        emaIntermediate: String(committedEma.emaIntermediate),
+        emaMajor: String(committedEma.emaMajor),
+      });
       lastServerSigRef.current = settingsSignature(payload);
       setFormDirty(false);
       setSavedNotice('EMA STOCHASTIC PRO rules, filter switches & risk limits saved and synced.');
@@ -255,6 +346,12 @@ export function StrategySettingsView({
         return;
       }
       setForm(defaults);
+      setEmaDrafts({
+        emaFast: String(DEFAULT_EMA_PRO_CONFIG.emaFast),
+        emaMid: String(DEFAULT_EMA_PRO_CONFIG.emaMid),
+        emaIntermediate: String(DEFAULT_EMA_PRO_CONFIG.emaIntermediate),
+        emaMajor: String(DEFAULT_EMA_PRO_CONFIG.emaMajor),
+      });
       lastServerSigRef.current = settingsSignature(defaults);
       setFormDirty(false);
       setSavedNotice('Restored default strategy & risk parameters.');
@@ -560,44 +657,52 @@ export function StrategySettingsView({
             <label className="block text-xs">
               <span className="text-slate-400">EMA Fast</span>
               <input
-                type="number"
-                min="2"
-                max="50"
-                value={emaPro.emaFast}
-                onChange={(e) => handleEmaNumChange('emaFast', e.target.value)}
+                type="text"
+                inputMode="numeric"
+                placeholder="9"
+                value={emaDrafts.emaFast}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => handleEmaDraftChange('emaFast', e.target.value)}
+                onBlur={() => handleEmaDraftBlur('emaFast')}
                 className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono text-xs focus:outline-none focus:border-[#D4A853]"
               />
             </label>
             <label className="block text-xs">
               <span className="text-slate-400">EMA Mid</span>
               <input
-                type="number"
-                min="5"
-                max="100"
-                value={emaPro.emaMid}
-                onChange={(e) => handleEmaNumChange('emaMid', e.target.value)}
+                type="text"
+                inputMode="numeric"
+                placeholder="21"
+                value={emaDrafts.emaMid}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => handleEmaDraftChange('emaMid', e.target.value)}
+                onBlur={() => handleEmaDraftBlur('emaMid')}
                 className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono text-xs focus:outline-none focus:border-[#D4A853]"
               />
             </label>
             <label className="block text-xs">
               <span className="text-slate-400">EMA Intermediate</span>
               <input
-                type="number"
-                min="10"
-                max="200"
-                value={emaPro.emaIntermediate}
-                onChange={(e) => handleEmaNumChange('emaIntermediate', e.target.value)}
+                type="text"
+                inputMode="numeric"
+                placeholder="50"
+                value={emaDrafts.emaIntermediate}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => handleEmaDraftChange('emaIntermediate', e.target.value)}
+                onBlur={() => handleEmaDraftBlur('emaIntermediate')}
                 className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono text-xs focus:outline-none focus:border-[#D4A853]"
               />
             </label>
             <label className="block text-xs">
               <span className="text-slate-400">EMA Major</span>
               <input
-                type="number"
-                min="50"
-                max="400"
-                value={emaPro.emaMajor}
-                onChange={(e) => handleEmaNumChange('emaMajor', e.target.value)}
+                type="text"
+                inputMode="numeric"
+                placeholder="200"
+                value={emaDrafts.emaMajor}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => handleEmaDraftChange('emaMajor', e.target.value)}
+                onBlur={() => handleEmaDraftBlur('emaMajor')}
                 className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono text-xs focus:outline-none focus:border-[#D4A853]"
               />
             </label>
