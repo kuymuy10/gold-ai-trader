@@ -366,6 +366,21 @@ export interface UsdNewsEvent {
   enabled: boolean;
 }
 
+export type StochasticFilterMode = 'STRICT' | 'NORMAL';
+
+export interface StrategyFilterSwitches {
+  emaEnabled: boolean;
+  stochEnabled: boolean;
+  stochMode: StochasticFilterMode;
+  smcEnabled: boolean;
+  mtfAgreementEnabled: boolean;
+  geminiGateEnabled: boolean;
+  newsWindowEnabled: boolean;
+  sessionFilterEnabled: boolean;
+  riskManagementEnabled: boolean;
+  atrStopLossEnabled: boolean;
+}
+
 export interface EmaStochasticProConfig {
   emaFast: number; // 9
   emaMid: number; // 21
@@ -412,6 +427,7 @@ export interface EmaStochasticProConfig {
   settingsVersion: number;
   telegramNotifyExecutions: boolean; // Push Telegram alert when trades execute
   telegramNotifyTpSl: boolean; // Push Telegram alert when TP1/TP2/TP3/SL/BE hits
+  filterSwitches?: StrategyFilterSwitches;
 }
 
 export interface StrategySettings {
@@ -841,6 +857,17 @@ export interface BacktestSplitMetric {
   maxDrawdownPct: number;
 }
 
+export interface BacktestDebugStats {
+  barsChecked: number;
+  skippedByEma: number;
+  skippedByStoch: number;
+  skippedBySmc: number;
+  skippedByTimeframeDisagreement: number;
+  skippedByRiskOrDailyLoss: number;
+  tradesTaken: number;
+  earlyExitReason?: string | null;
+}
+
 export interface BacktestSummary {
   hasRealData: boolean;
   strategyModule?: StrategyModuleId;
@@ -876,6 +903,8 @@ export interface BacktestSummary {
   maxDrawdownPct: number;
   maxAutoLotCap: number;
   skippedSetupsCount: number;
+  activeFilters?: string[];
+  debugStats?: BacktestDebugStats;
   splits?: BacktestSplitMetric[];
   assumptions?: {
     spreadPips: number;

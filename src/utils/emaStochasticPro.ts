@@ -1,4 +1,5 @@
 import type {
+  BacktestDebugStats,
   BacktestEquityPoint,
   BacktestSplitMetric,
   BacktestSummary,
@@ -23,6 +24,7 @@ import type {
   SpreadFilterComparisonRow,
   SpreadSampleRecord,
   StrategyConditionItem,
+  StrategyFilterSwitches,
   StrategySettings,
   SymbolSpecification,
   TimeframeIndicatorSnapshot,
@@ -40,6 +42,74 @@ import {
   getLusakaClock,
   round2,
 } from './strategyEngine.ts';
+
+export const DEFAULT_BACKTEST_FILTER_SWITCHES: StrategyFilterSwitches = {
+  emaEnabled: true,
+  stochEnabled: false,
+  stochMode: 'STRICT',
+  smcEnabled: false,
+  mtfAgreementEnabled: false,
+  geminiGateEnabled: false,
+  newsWindowEnabled: false,
+  sessionFilterEnabled: false,
+  riskManagementEnabled: false,
+  atrStopLossEnabled: false,
+};
+
+export function mergeFilterSwitches(
+  partial?: Partial<StrategyFilterSwitches> | null,
+  fallback: StrategyFilterSwitches = DEFAULT_BACKTEST_FILTER_SWITCHES
+): StrategyFilterSwitches {
+  return {
+    emaEnabled:
+      partial?.emaEnabled !== undefined ? Boolean(partial.emaEnabled) : fallback.emaEnabled,
+    stochEnabled:
+      partial?.stochEnabled !== undefined ? Boolean(partial.stochEnabled) : fallback.stochEnabled,
+    stochMode: partial?.stochMode === 'NORMAL' ? 'NORMAL' : 'STRICT',
+    smcEnabled:
+      partial?.smcEnabled !== undefined ? Boolean(partial.smcEnabled) : fallback.smcEnabled,
+    mtfAgreementEnabled:
+      partial?.mtfAgreementEnabled !== undefined
+        ? Boolean(partial.mtfAgreementEnabled)
+        : fallback.mtfAgreementEnabled,
+    geminiGateEnabled:
+      partial?.geminiGateEnabled !== undefined
+        ? Boolean(partial.geminiGateEnabled)
+        : fallback.geminiGateEnabled,
+    newsWindowEnabled:
+      partial?.newsWindowEnabled !== undefined
+        ? Boolean(partial.newsWindowEnabled)
+        : fallback.newsWindowEnabled,
+    sessionFilterEnabled:
+      partial?.sessionFilterEnabled !== undefined
+        ? Boolean(partial.sessionFilterEnabled)
+        : fallback.sessionFilterEnabled,
+    riskManagementEnabled:
+      partial?.riskManagementEnabled !== undefined
+        ? Boolean(partial.riskManagementEnabled)
+        : fallback.riskManagementEnabled,
+    atrStopLossEnabled:
+      partial?.atrStopLossEnabled !== undefined
+        ? Boolean(partial.atrStopLossEnabled)
+        : fallback.atrStopLossEnabled,
+  };
+}
+
+export function getBacktestActiveFilterLabels(
+  partial?: Partial<StrategyFilterSwitches> | null
+): string[] {
+  const filters = mergeFilterSwitches(partial, DEFAULT_BACKTEST_FILTER_SWITCHES);
+  const active: string[] = [];
+  if (filters.emaEnabled) active.push('EMA');
+  if (filters.stochEnabled) {
+    active.push(filters.stochMode === 'NORMAL' ? 'Stochastic (Normal)' : 'Stochastic (Strict)');
+  }
+  if (filters.smcEnabled) active.push('SMC');
+  if (filters.mtfAgreementEnabled) active.push('H1+M15');
+  if (filters.riskManagementEnabled) active.push('Risk Guard');
+  if (filters.atrStopLossEnabled) active.push('ATR SL');
+  return active;
+}
 
 export const DEFAULT_EMA_PRO_CONFIG: EmaStochasticProConfig = {
   emaFast: 9,
@@ -87,6 +157,7 @@ export const DEFAULT_EMA_PRO_CONFIG: EmaStochasticProConfig = {
   settingsVersion: 2,
   telegramNotifyExecutions: true,
   telegramNotifyTpSl: true,
+  filterSwitches: { ...DEFAULT_BACKTEST_FILTER_SWITCHES },
 };
 
 export function mergeEmaProConfig(
@@ -171,6 +242,10 @@ export function mergeEmaProConfig(
       partial?.telegramNotifyTpSl !== undefined
         ? Boolean(partial.telegramNotifyTpSl)
         : DEFAULT_EMA_PRO_CONFIG.telegramNotifyTpSl,
+    filterSwitches: mergeFilterSwitches(
+      partial?.filterSwitches,
+      DEFAULT_BACKTEST_FILTER_SWITCHES
+    ),
   };
 }
 
@@ -995,9 +1070,11 @@ export function evaluateEmaStochasticProSignal(params: {
   isWeekend?: boolean;
   feedConnected?: boolean;
   nowMs?: number;
+  isBacktest?: boolean;
 }): {
   analysis: EmaStochasticProSnapshot;
   signal: TradeSignal;
+  skipCategory?: 'EMA' | 'STOCH' | 'SMC' | 'MTF' | 'RISK' | null;
 } {
   const {
     h1Candles,
@@ -1014,6 +1091,7 @@ export function evaluateEmaStochasticProSignal(params: {
     isWeekend = false,
     feedConnected = true,
     nowMs = Date.now(),
+    isBacktest = false,
   } = params;
 
   const cfg = mergeEmaProConfig(settings.emaPro);
@@ -1619,6 +1697,327 @@ export function evaluateEmaStochasticProSignal(params: {
     newsFeedStatus,
   };
 
+  // Backtest Mode uses explicit filter toggles and automatically disables Gemini Gate, News Window, and Session Filter.
+  if (isBacktest) {
+    const rawBtFilters = mergeFilterSwitches(cfg.filterSwitches, DEFAULT_BACKTEST_FILTER_SWITCHES);
+    const btFilters: StrategyFilterSwitches = {
+      ...rawBtFilters,
+      geminiGateEnabled: false,
+      newsWindowEnabled: false,
+      sessionFilterEnabled: false,
+    };
+
+    const resolvedSinglePrice: number | null =
+      typeof latestPrice === 'number' && Number.isFinite(latestPrice) && latestPrice > 0
+        ? latestPrice
+        : lastM5 && Number.isFinite(lastM5.close) && lastM5.close > 0
+          ? lastM5.close
+          : null;
+
+    let btSide: 'BUY' | 'SELL' | null = null;
+    let skipCategory: 'EMA' | 'STOCH' | 'SMC' | 'MTF' | 'RISK' | null = null;
+    let btBlockReason: string | null = null;
+
+    // Step 1: EMA Filter (9-21-50-200)
+    if (btFilters.emaEnabled) {
+      const emaBullAligned =
+        m5.ema9 !== null &&
+        m5.ema21 !== null &&
+        m5.ema50 !== null &&
+        m5.ema200 !== null &&
+        !m5.isCompressedOrChoppy &&
+        m5.ema9 > m5.ema21 &&
+        m5.ema21 > m5.ema50 &&
+        m5.ema50 > m5.ema200 &&
+        lastM5 !== null &&
+        lastM5.close > m5.ema21;
+
+      const emaBearAligned =
+        m5.ema9 !== null &&
+        m5.ema21 !== null &&
+        m5.ema50 !== null &&
+        m5.ema200 !== null &&
+        !m5.isCompressedOrChoppy &&
+        m5.ema9 < m5.ema21 &&
+        m5.ema21 < m5.ema50 &&
+        m5.ema50 < m5.ema200 &&
+        lastM5 !== null &&
+        lastM5.close < m5.ema21;
+
+      const m5EmaPullbackBull =
+        bullPullbackOk ||
+        pullbackToEma === 'EMA_9' ||
+        (prevM5 !== null &&
+          m5.ema9 !== null &&
+          prevM5.low <= m5.ema9 &&
+          lastM5 !== null &&
+          lastM5.close > m5.ema9);
+
+      const m5EmaPullbackBear =
+        bearPullbackOk ||
+        pullbackToEma === 'EMA_9' ||
+        (prevM5 !== null &&
+          m5.ema9 !== null &&
+          prevM5.high >= m5.ema9 &&
+          lastM5 !== null &&
+          lastM5.close < m5.ema9);
+
+      const emaBullTrigger =
+        emaBullAligned &&
+        m5EmaPullbackBull &&
+        confirmationCandle === 'BULLISH_CLOSE' &&
+        notChasingBuy &&
+        cfg.allowBuy;
+
+      const emaBearTrigger =
+        emaBearAligned &&
+        m5EmaPullbackBear &&
+        confirmationCandle === 'BEARISH_CLOSE' &&
+        notChasingSell &&
+        cfg.allowSell;
+
+      if (emaBullTrigger) btSide = 'BUY';
+      else if (emaBearTrigger) btSide = 'SELL';
+      else {
+        skipCategory = 'EMA';
+        btBlockReason = m5.isCompressedOrChoppy
+          ? 'EMA 9-21-50-200 compressed/choppy'
+          : 'EMA 9-21-50-200 alignment & pullback trigger not met';
+      }
+    } else {
+      // EMA Filter OFF: completely ignored; determine directional bar so ALL-OFF takes every signal
+      if (!lastM5 || (!cfg.allowBuy && !cfg.allowSell)) {
+        skipCategory = 'EMA';
+        btBlockReason = 'No closed bar available';
+      } else if (lastM5.close >= lastM5.open) {
+        btSide = cfg.allowBuy ? 'BUY' : 'SELL';
+      } else {
+        btSide = cfg.allowSell ? 'SELL' : 'BUY';
+      }
+    }
+
+    // Step 2: Stochastic Filter (Strict / Normal)
+    if (btSide !== null && btFilters.stochEnabled) {
+      const stochPass =
+        btFilters.stochMode === 'STRICT'
+          ? btSide === 'BUY'
+            ? bullStochCrossOk
+            : bearStochCrossOk
+          : btSide === 'BUY'
+            ? m5Stoch.k !== null &&
+              m5Stoch.d !== null &&
+              m5Stoch.k > m5Stoch.d &&
+              m5Stoch.k < cfg.stochOverbought
+            : m5Stoch.k !== null &&
+              m5Stoch.d !== null &&
+              m5Stoch.k < m5Stoch.d &&
+              m5Stoch.k > cfg.stochOversold;
+
+      if (!stochPass) {
+        btSide = null;
+        skipCategory = 'STOCH';
+        btBlockReason = `Stochastic (${btFilters.stochMode}) filter blocked (${stochNote})`;
+      }
+    }
+
+    // Step 3: SMC Filter (Non-Repainting)
+    if (btSide !== null && btFilters.smcEnabled) {
+      const activeSmc = m15.barsCount >= 30 ? m15Smc : smc;
+      const smcPass =
+        btSide === 'BUY'
+          ? activeSmc.bullishSetupPresent && smcZoneBuyOk
+          : activeSmc.bearishSetupPresent && smcZoneSellOk;
+      if (!smcPass) {
+        btSide = null;
+        skipCategory = 'SMC';
+        btBlockReason = `SMC non-repainting structure/zone not confirmed (${activeSmc.trendStructure})`;
+      }
+    }
+
+    // Step 4: Multi-Timeframe Agreement (H1 + M15 must agree)
+    if (btSide !== null && btFilters.mtfAgreementEnabled) {
+      const mtfPass =
+        btSide === 'BUY' ? h1BullAgreed && m15BullAgreed : h1BearAgreed && m15BearAgreed;
+      if (!mtfPass) {
+        btSide = null;
+        skipCategory = 'MTF';
+        btBlockReason = `H1 (${h1.emaBias}) & M15 (${m15.emaBias}) trend disagreement`;
+      }
+    }
+
+    // Step 5: Risk Management (when OFF, fixed 1% risk & Daily Loss / Max Trades ignored)
+    if (btSide !== null && btFilters.riskManagementEnabled) {
+      if (dailyLossLimitHit) {
+        btSide = null;
+        skipCategory = 'RISK';
+        btBlockReason = `Daily loss guard hit (${dailyPnlPct.toFixed(2)}% <= -${settings.dailyGuardPct}%)`;
+      } else if (consecutiveLossHit) {
+        btSide = null;
+        skipCategory = 'RISK';
+        btBlockReason = `Paused after ${levels.consecutiveLossesToday} consecutive losses`;
+      } else if (dailyTradeCapHit) {
+        btSide = null;
+        skipCategory = 'RISK';
+        btBlockReason = `Max daily trades reached (${levels.totalTradesToday}/${maxDailyTrades})`;
+      } else if (sessionTradeCapHit) {
+        btSide = null;
+        skipCategory = 'RISK';
+        btBlockReason = `Max session trades reached (${sessionTrades}/${cfg.maxTradesPerSession})`;
+      } else if (maxPosHit) {
+        btSide = null;
+        skipCategory = 'RISK';
+        btBlockReason = `Max simultaneous positions reached (${openPositionsCount}/${cfg.maxSimultaneousPositions})`;
+      }
+    }
+
+    let btEntry: number | null = null;
+    let btStop: number | null = null;
+    let btTp1: number | null = null;
+    let btTp2: number | null = null;
+    let btLots = 0;
+    let btRiskDollars = 0;
+    let btSetupType: SetupType | null = null;
+    let btAction: SignalAction = 'WAIT';
+
+    if (btSide !== null && lastM5) {
+      btEntry = roundToDigits(resolvedSinglePrice ?? lastM5.close, symbolSpec.digits);
+      const rawSlDist = btFilters.atrStopLossEnabled
+        ? Math.max(
+            (m15.atr ?? m5.atr ?? 1.5) * cfg.atrSlMultiplier,
+            (m5.atr ?? 1.0) * 2.0,
+            0.8
+          )
+        : Math.max(0.5, (settings.slPips || 15) * 0.1);
+      const maxStopDist = Math.max(15, btEntry * 0.01);
+      const slDist = roundToDigits(Math.min(rawSlDist, maxStopDist), symbolSpec.digits);
+
+      if (btSide === 'BUY') {
+        btStop = roundToDigits(btEntry - slDist, symbolSpec.digits);
+        btTp1 = roundToDigits(btEntry + slDist * cfg.tp1Rr, symbolSpec.digits);
+        btTp2 = roundToDigits(btEntry + slDist * cfg.tp2Rr, symbolSpec.digits);
+        btSetupType = 'CONTINUATION_BUY';
+      } else {
+        btStop = roundToDigits(btEntry + slDist, symbolSpec.digits);
+        btTp1 = roundToDigits(btEntry - slDist * cfg.tp1Rr, symbolSpec.digits);
+        btTp2 = roundToDigits(btEntry - slDist * cfg.tp2Rr, symbolSpec.digits);
+        btSetupType = 'CONTINUATION_SELL';
+      }
+
+      const tickSizeForSizing = symbolSpec.tickSize > 0 ? symbolSpec.tickSize : 0.01;
+      const effectiveRiskPct = btFilters.riskManagementEnabled ? settings.riskPercent : 1.0;
+      const effectiveMaxRiskPct = btFilters.riskManagementEnabled
+        ? cfg.maxRiskPercent
+        : Math.max(1.0, cfg.maxRiskPercent);
+
+      const sizing = calculatePositionSizeFromEquity({
+        equity: accountEquity,
+        riskPercent: effectiveRiskPct,
+        maxRiskPercent: effectiveMaxRiskPct,
+        entry: btEntry,
+        stop: btStop,
+        maxAutoLotCap: settings.maxAutoLotCap,
+        tickSize: tickSizeForSizing,
+        tickValuePerTickPerLot: tickSizeForSizing * Math.max(1, symbolSpec.contractSize),
+      });
+
+      if (!sizing.valid) {
+        skipCategory = 'RISK';
+        btBlockReason = sizing.reason ?? 'Position sizing blocked';
+        btSetupType = null;
+        btAction = 'WAIT';
+      } else {
+        btLots = sizing.lots;
+        btRiskDollars = sizing.riskDollars;
+        btAction = btSide;
+      }
+    }
+
+    const activeNames = getBacktestActiveFilterLabels(btFilters);
+    const btFilterLabel = activeNames.length > 0 ? activeNames.join(' + ') : 'All Filters OFF';
+    const spreadEvaluation = evaluateDynamicSpread({
+      bid: resolvedSinglePrice,
+      ask: resolvedSinglePrice,
+      quoteTimestamp: resolvedSinglePrice !== null ? new Date(nowMs).toISOString() : null,
+      quoteSource: params.quoteSource ?? 'TickerAPI Historical OHLC',
+      hasTwoSidedQuote: resolvedSinglePrice !== null,
+      isFallbackOnly: false,
+      symbolSpec,
+      spreadHistory: [],
+      maxSpreadPoints: cfg.maxSpreadPips,
+      sensitivity: cfg.spreadSensitivity,
+      allowHighSpreadTrades: true,
+      minNetRewardRisk: cfg.minNetRewardRisk,
+      estimatedSlippagePoints: cfg.estimatedSlippagePoints,
+      maxQuoteAgeSeconds: cfg.maxQuoteAgeSeconds,
+      atrPrice: m5.atr ?? m15.atr,
+      confirmationScore: btAction !== 'WAIT' ? 85 : 0,
+      proposedSide: btAction !== 'WAIT' ? btAction : null,
+      proposedEntry: btEntry,
+      proposedStop: btStop,
+      proposedTarget: btTp2,
+      lots: btLots >= 0.01 ? btLots : 0.01,
+      nowMs,
+    });
+
+    const btSignal: TradeSignal = {
+      id: `bt-${lastM5?.openTimeMs ?? nowMs}-${btSetupType ?? btAction}`,
+      timestamp: new Date(nowMs).toISOString(),
+      lusakaTime: clock.timeLusaka,
+      strategy: strategyWindow,
+      strategyModule: 'EMA_STOCHASTIC_PRO',
+      setupType: btSetupType ?? undefined,
+      action: btAction,
+      symbol: symbolSpec.symbol || cfg.xauusdSymbol,
+      entry: btAction !== 'WAIT' ? btEntry : resolvedSinglePrice,
+      stop: btStop,
+      tp1: btTp1,
+      tp2: btTp2,
+      tp3: null,
+      target: btTp2,
+      rrRatio: cfg.tp2Rr,
+      netRrRatio: spreadEvaluation.costBreakdown?.netRr ?? null,
+      estimatedCostDollars: spreadEvaluation.costBreakdown?.totalEstimatedCostDollars ?? null,
+      riskDollars: btRiskDollars,
+      suggestedLots: btLots,
+      reason:
+        btAction !== 'WAIT'
+          ? `Backtest [${btFilterLabel}] ${btAction} (${btFilters.atrStopLossEnabled ? 'ATR SL' : `Fixed ${settings.slPips}p SL`}, TP1 1:${cfg.tp1Rr}/TP2 1:${cfg.tp2Rr})`
+          : btBlockReason ?? 'Skipped',
+      setupLabel: `${btSetupType ?? 'BACKTEST'} · ${marketCondition}`,
+      blockReason: btBlockReason,
+      expiresAt: btAction !== 'WAIT' ? new Date(nowMs + cfg.signalExpiryMinutes * 60_000).toISOString() : null,
+      emaSummary: `M5:${m5.ema9 ?? '—'}/${m5.ema21 ?? '—'}/${m5.ema50 ?? '—'}/${m5.ema200 ?? '—'}`,
+      stochSummary: `K:${m5Stoch.k ?? '—'} D:${m5Stoch.d ?? '—'}`,
+      smcSummary: m15Smc.evidenceSummary.slice(0, 3).join(' | '),
+      conditions: [],
+    };
+
+    const btAnalysis: EmaStochasticProSnapshot = {
+      h1,
+      m15,
+      m5,
+      m1,
+      smc,
+      m15Smc,
+      activeSetupType: btSetupType,
+      stochNote,
+      confirmationScore: btAction !== 'WAIT' ? 85 : 0,
+      overallTrend,
+      marketCondition,
+      spreadPips: 0,
+      spreadAllowed: true,
+      spreadEvaluation,
+      symbolSpec,
+      atrPips,
+      pullbackToEma,
+      confirmationCandle,
+      signalExpiresAt: btSignal.expiresAt ?? null,
+      newsFeedStatus,
+    };
+
+    return { analysis: btAnalysis, signal: btSignal, skipCategory };
+  }
+
   return { analysis, signal };
 }
 
@@ -1955,6 +2354,19 @@ function executeBacktestSimulation(params: {
         maxDrawdownPct: 0,
         maxAutoLotCap,
         skippedSetupsCount: 0,
+        activeFilters: getBacktestActiveFilterLabels(cfg.filterSwitches),
+        debugStats: {
+          barsChecked: 0,
+          skippedByEma: 0,
+          skippedByStoch: 0,
+          skippedBySmc: 0,
+          skippedByTimeframeDisagreement: 0,
+          skippedByRiskOrDailyLoss: 0,
+          tradesTaken: 0,
+          earlyExitReason: !masterFeedConnected
+            ? 'Master feed offline'
+            : `Insufficient warmup bars (${workingBars.length}/220)`,
+        },
         assumptions: { spreadPips: 0, commissionPerLot, slippagePips },
         equityCurve: [],
         trades: [],
@@ -2026,9 +2438,23 @@ function executeBacktestSimulation(params: {
   let lastTradeBarIndex = -100;
   const distinctDays = new Set<string>();
 
+  const debugStats: BacktestDebugStats = {
+    barsChecked: 0,
+    skippedByEma: 0,
+    skippedByStoch: 0,
+    skippedBySmc: 0,
+    skippedByTimeframeDisagreement: 0,
+    skippedByRiskOrDailyLoss: 0,
+    tradesTaken: 0,
+    earlyExitReason: null,
+  };
+
   const slippageDollarsPerPrice = slippagePips * symbolSpec.pointSize;
   const simSpreadHistory: SpreadSampleRecord[] = observedSamples.slice(-120).map((s) => ({ ...s }));
-  const effectiveSimRiskPct = startingBalance <= 250 ? Math.max(settings.riskPercent || 0.5, 1.0) : settings.riskPercent;
+  const btFiltersResolved = mergeFilterSwitches(cfg.filterSwitches, DEFAULT_BACKTEST_FILTER_SWITCHES);
+  const effectiveSimRiskPct = btFiltersResolved.riskManagementEnabled
+    ? settings.riskPercent
+    : 1.0;
 
   // Advancing M15 & H1 pointers keep chronological slicing fast without look-ahead
   let m15Ptr = 0;
@@ -2204,7 +2630,8 @@ function executeBacktestSimulation(params: {
     const m5Slice = workingBars.slice(Math.max(0, i - 260), i + 1);
     const m15Slice = closedM15.slice(Math.max(0, m15Ptr - 260), m15Ptr);
     const h1Slice = closedH1.slice(Math.max(0, h1Ptr - 260), h1Ptr);
-    if (m15Slice.length < 200 || h1Slice.length < 200) continue;
+
+    debugStats.barsChecked += 1;
 
     const session = classifyLusakaTradingSession(clk.minutes);
     const dailyPnlPct = dayStartBal > 0 ? ((balance - dayStartBal) / dayStartBal) * 100 : 0;
@@ -2225,7 +2652,7 @@ function executeBacktestSimulation(params: {
       manualOverride: false,
     };
 
-    const { analysis, signal } = evaluateEmaStochasticProSignal({
+    const { analysis, signal, skipCategory } = evaluateEmaStochasticProSignal({
       h1Candles: h1Slice,
       m15Candles: m15Slice,
       m5Candles: m5Slice,
@@ -2247,78 +2674,87 @@ function executeBacktestSimulation(params: {
       isWeekend: clk.isWeekend,
       feedConnected: true,
       nowMs: bar.openTimeMs,
+      isBacktest: true,
     });
 
-    if (signal.action === 'BUY' || signal.action === 'SELL') {
+    if (
+      (signal.action === 'BUY' || signal.action === 'SELL') &&
+      signal.entry !== null &&
+      signal.stop !== null &&
+      signal.tp1 !== null &&
+      signal.tp2 !== null &&
+      signal.suggestedLots >= 0.01
+    ) {
       qualifiedOpportunities += 1;
-      if (
-        signal.entry !== null &&
-        signal.stop !== null &&
-        signal.tp1 !== null &&
-        signal.tp2 !== null &&
-        signal.suggestedLots >= 0.01
-      ) {
-        const filledEntry =
-          signal.action === 'BUY'
-            ? roundToDigits(barPrice + slippageDollarsPerPrice, symbolSpec.digits)
-            : roundToDigits(barPrice - slippageDollarsPerPrice, symbolSpec.digits);
+      debugStats.tradesTaken += 1;
+      const filledEntry =
+        signal.action === 'BUY'
+          ? roundToDigits(barPrice + slippageDollarsPerPrice, symbolSpec.digits)
+          : roundToDigits(barPrice - slippageDollarsPerPrice, symbolSpec.digits);
 
-        openTrades.push({
-          id: `bt-${trades.length + openTrades.length + 1}-${bar.openTimeMs}`,
-          openTimeMs: bar.openTimeMs,
-          dateLusaka: clk.dateLusaka,
-          timeLusaka: clk.timeLusaka,
-          session,
-          side: signal.action,
-          entry: filledEntry,
-          initialStop: signal.stop,
-          currentStop: signal.stop,
-          tp1: signal.tp1,
-          tp2: signal.tp2,
-          tp1Hit: false,
-          lots: signal.suggestedLots,
-          remainingFrac: 1.0,
-          realizedDollars: 0,
-          marketCondition: signal.setupLabel ?? analysis.marketCondition,
-          setupType: signal.setupType,
-          reason: signal.reason,
-          entrySpreadPoints: 0,
-        });
-        lastTradeBarIndex = i;
-        tradesToday += 1;
-        if (session === 'ASIAN_SESSION') asianToday += 1;
-        else if (session === 'LONDON_SESSION') londonToday += 1;
-      }
-    } else if (signal.blockReason && tradesToday > 0 && blockedEntries.length < 50) {
-      blockedEntries.push({
-        id: `blk-${bar.openTimeMs}`,
+      openTrades.push({
+        id: `bt-${trades.length + openTrades.length + 1}-${bar.openTimeMs}`,
         openTimeMs: bar.openTimeMs,
         dateLusaka: clk.dateLusaka,
         timeLusaka: clk.timeLusaka,
         session,
-        side: 'BUY',
-        status: 'BLOCKED',
-        entry: bar.close,
-        stop: bar.close,
-        tp1: bar.close,
-        tp2: bar.close,
-        target: bar.close,
+        side: signal.action,
+        entry: filledEntry,
+        initialStop: signal.stop,
+        currentStop: signal.stop,
+        tp1: signal.tp1,
+        tp2: signal.tp2,
         tp1Hit: false,
-        exit: bar.close,
-        outcome: 'BLOCKED',
-        pnlR: 0,
-        lotsUsed: 0,
-        balanceBefore: balance,
-        balanceAfter: balance,
-        pnlDollars: 0,
-        setupStatus: analysis.marketCondition,
+        lots: signal.suggestedLots,
+        remainingFrac: 1.0,
+        realizedDollars: 0,
+        marketCondition: signal.setupLabel ?? analysis.marketCondition,
         setupType: signal.setupType,
         reason: signal.reason,
-        blockReason: signal.blockReason,
-        wouldHaveBeenOutcome: null,
-        wouldHaveBeenR: null,
-        counterfactualNote: null,
+        entrySpreadPoints: 0,
       });
+      lastTradeBarIndex = i;
+      tradesToday += 1;
+      if (session === 'ASIAN_SESSION') asianToday += 1;
+      else if (session === 'LONDON_SESSION') londonToday += 1;
+    } else {
+      if (skipCategory === 'EMA') debugStats.skippedByEma += 1;
+      else if (skipCategory === 'STOCH') debugStats.skippedByStoch += 1;
+      else if (skipCategory === 'SMC') debugStats.skippedBySmc += 1;
+      else if (skipCategory === 'MTF') debugStats.skippedByTimeframeDisagreement += 1;
+      else if (skipCategory === 'RISK') debugStats.skippedByRiskOrDailyLoss += 1;
+
+      if (signal.blockReason && blockedEntries.length < 100) {
+        blockedEntries.push({
+          id: `blk-${bar.openTimeMs}`,
+          openTimeMs: bar.openTimeMs,
+          dateLusaka: clk.dateLusaka,
+          timeLusaka: clk.timeLusaka,
+          session,
+          side: 'BUY',
+          status: 'BLOCKED',
+          entry: bar.close,
+          stop: bar.close,
+          tp1: bar.close,
+          tp2: bar.close,
+          target: bar.close,
+          tp1Hit: false,
+          exit: bar.close,
+          outcome: 'BLOCKED',
+          pnlR: 0,
+          lotsUsed: 0,
+          balanceBefore: balance,
+          balanceAfter: balance,
+          pnlDollars: 0,
+          setupStatus: analysis.marketCondition,
+          setupType: signal.setupType,
+          reason: signal.reason,
+          blockReason: signal.blockReason,
+          wouldHaveBeenOutcome: null,
+          wouldHaveBeenR: null,
+          counterfactualNote: null,
+        });
+      }
     }
   }
 
@@ -2415,7 +2851,14 @@ function executeBacktestSimulation(params: {
       largestLossDollars: round2(largestLoss),
       maxDrawdownPct: round2(maxDrawdownPct),
       maxAutoLotCap,
-      skippedSetupsCount: blockedEntries.length,
+      skippedSetupsCount:
+        debugStats.skippedByEma +
+        debugStats.skippedByStoch +
+        debugStats.skippedBySmc +
+        debugStats.skippedByTimeframeDisagreement +
+        debugStats.skippedByRiskOrDailyLoss,
+      activeFilters: getBacktestActiveFilterLabels(cfg.filterSwitches),
+      debugStats,
       splits,
       assumptions: {
         spreadPips: 0,

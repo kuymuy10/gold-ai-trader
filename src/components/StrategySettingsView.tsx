@@ -17,14 +17,18 @@ import type {
   ConnectionSnapshot,
   DaySessionLevels,
   EmaStochasticProConfig,
+  StochasticFilterMode,
+  StrategyFilterSwitches,
   StrategySettings,
   TradingMode,
   UsdNewsEvent,
 } from '../types/connectivity';
 import { DEFAULT_STRATEGY_SETTINGS } from '../utils/strategyEngine';
 import {
+  DEFAULT_BACKTEST_FILTER_SWITCHES,
   DEFAULT_EMA_PRO_CONFIG,
   mergeEmaProConfig,
+  mergeFilterSwitches,
 } from '../utils/emaStochasticPro';
 
 interface StrategySettingsViewProps {
@@ -152,16 +156,72 @@ export function StrategySettingsView({
     }));
   };
 
+  const filterSwitches = mergeFilterSwitches(
+    emaPro.filterSwitches,
+    DEFAULT_BACKTEST_FILTER_SWITCHES
+  );
+
+  const handleFilterSwitch = <K extends keyof StrategyFilterSwitches>(
+    key: K,
+    value: StrategyFilterSwitches[K]
+  ) => {
+    setFormDirty(true);
+    setForm((prev) => {
+      const currentCfg = mergeEmaProConfig(prev.emaPro);
+      const nextSwitches: StrategyFilterSwitches = {
+        ...mergeFilterSwitches(currentCfg.filterSwitches, DEFAULT_BACKTEST_FILTER_SWITCHES),
+        [key]: value,
+      };
+      return {
+        ...prev,
+        ...(key === 'geminiGateEnabled' ? { aiApproverEnabled: Boolean(value) } : {}),
+        emaPro: {
+          ...currentCfg,
+          filterSwitches: nextSwitches,
+        },
+      };
+    });
+  };
+
   const handleSaveAllSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsSavingSettings(true);
     setSavedNotice(null);
     setSaveError(null);
+
+    const riskPct = Number(form.riskPercent ?? 0);
+    const dailyLossPct = Number(form.dailyGuardPct ?? 0);
+    const maxPerDay = Number(form.maxTradesPerDay ?? 0);
+    const maxPerSession = Number(emaPro.maxTradesPerSession ?? 0);
+    const maxRiskCap = Number(emaPro.maxRiskPercent ?? 0);
+
+    if (!Number.isFinite(dailyLossPct) || !Number.isFinite(riskPct) || dailyLossPct <= riskPct) {
+      setSaveError(
+        `Validation error: Daily Loss % (${dailyLossPct}%) must be greater than Risk % (${riskPct}%). Settings were not saved.`
+      );
+      return;
+    }
+    if (!Number.isFinite(maxPerSession) || !Number.isFinite(maxPerDay) || maxPerSession > maxPerDay) {
+      setSaveError(
+        `Validation error: Max / Session (${maxPerSession}) must be <= Max Trades / Day (${maxPerDay}). Settings were not saved.`
+      );
+      return;
+    }
+    if (!Number.isFinite(maxRiskCap) || maxRiskCap < riskPct) {
+      setSaveError(
+        `Validation error: Max Risk Cap % (${maxRiskCap}%) must be >= Risk % (${riskPct}%). Settings were not saved.`
+      );
+      return;
+    }
+
+    setIsSavingSettings(true);
     try {
       const payload: StrategySettings = {
         ...form,
         strategyMode: 'EMA_STOCHASTIC_PRO',
-        emaPro,
+        emaPro: {
+          ...emaPro,
+          filterSwitches,
+        },
       };
       const result = await onSaveSettings(payload);
       if (result && result.ok === false) {
@@ -170,7 +230,7 @@ export function StrategySettingsView({
       }
       lastServerSigRef.current = settingsSignature(payload);
       setFormDirty(false);
-      setSavedNotice('EMA STOCHASTIC PRO rules & risk limits saved and synced live.');
+      setSavedNotice('EMA STOCHASTIC PRO rules, filter switches & risk limits saved and synced.');
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Unable to save strategy settings.');
     } finally {
@@ -654,6 +714,338 @@ export function StrategySettingsView({
           </div>
         </div>
 
+        {/* 2B. All Filter ON/OFF Switches (Backtest & Strategy Controls) */}
+        <div className="border border-[#D4A853]/30 bg-[#111722] rounded-lg p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/8 pb-3">
+            <div>
+              <h2 className="text-sm font-semibold text-[#E5B85C]">
+                Strategy &amp; Backtest Filter Switches (ON / OFF)
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Toggle any filter ON or OFF and save. Default backtest profile keeps only EMA ON; Gemini Gate, USD News Window, and Session Filter are automatically OFF in Backtest Mode.
+              </p>
+            </div>
+            <span className="text-[11px] font-mono text-slate-300">
+              Backtest Default: EMA ON · Others OFF
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {/* 1. EMA Filter */}
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-md border border-white/10 bg-[#0B0F17]">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-100">
+                  1. EMA Filter (9-21-50-200)
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Trend stack &amp; pullback signal trigger. Default ON.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={filterSwitches.emaEnabled}
+                aria-label="Toggle EMA Filter (9-21-50-200)"
+                onClick={() => handleFilterSwitch('emaEnabled', !filterSwitches.emaEnabled)}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
+                  filterSwitches.emaEnabled
+                    ? 'bg-[#D4A853] border-[#E5B85C]'
+                    : 'bg-slate-800 border-white/15'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
+                    filterSwitches.emaEnabled
+                      ? 'translate-x-6 bg-[#0B0F17]'
+                      : 'translate-x-1 bg-slate-300'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* 2. Stochastic Filter + Strict/Normal */}
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-md border border-white/10 bg-[#0B0F17]">
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold text-slate-100">
+                  2. Stochastic Filter (14,3,3)
+                </div>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <select
+                    aria-label="Stochastic Filter Mode"
+                    value={filterSwitches.stochMode}
+                    onChange={(e) =>
+                      handleFilterSwitch('stochMode', e.target.value as StochasticFilterMode)
+                    }
+                    className="px-2 py-1 rounded bg-[#111722] border border-white/15 text-[11px] font-mono text-slate-100 focus:outline-none focus:border-[#D4A853]"
+                  >
+                    <option value="STRICT">STRICT (&lt;=20 / &gt;=80)</option>
+                    <option value="NORMAL">NORMAL (%K/%D Cross)</option>
+                  </select>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={filterSwitches.stochEnabled}
+                aria-label="Toggle Stochastic Filter (14,3,3)"
+                onClick={() => handleFilterSwitch('stochEnabled', !filterSwitches.stochEnabled)}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
+                  filterSwitches.stochEnabled
+                    ? 'bg-[#D4A853] border-[#E5B85C]'
+                    : 'bg-slate-800 border-white/15'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
+                    filterSwitches.stochEnabled
+                      ? 'translate-x-6 bg-[#0B0F17]'
+                      : 'translate-x-1 bg-slate-300'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* 3. SMC Filter */}
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-md border border-white/10 bg-[#0B0F17]">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-100">
+                  3. SMC Filter (Non-Repainting)
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  BOS/CHoCH, OB/FVG &amp; premium/discount guard.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={filterSwitches.smcEnabled}
+                aria-label="Toggle SMC Filter (Non-Repainting)"
+                onClick={() => handleFilterSwitch('smcEnabled', !filterSwitches.smcEnabled)}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
+                  filterSwitches.smcEnabled
+                    ? 'bg-[#D4A853] border-[#E5B85C]'
+                    : 'bg-slate-800 border-white/15'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
+                    filterSwitches.smcEnabled
+                      ? 'translate-x-6 bg-[#0B0F17]'
+                      : 'translate-x-1 bg-slate-300'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* 4. Multi-Timeframe Agreement */}
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-md border border-white/10 bg-[#0B0F17]">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-100">
+                  4. Multi-Timeframe Agreement (H1 + M15)
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Requires H1 and M15 EMA trends to agree.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={filterSwitches.mtfAgreementEnabled}
+                aria-label="Toggle Multi-Timeframe Agreement (H1 + M15)"
+                onClick={() =>
+                  handleFilterSwitch('mtfAgreementEnabled', !filterSwitches.mtfAgreementEnabled)
+                }
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
+                  filterSwitches.mtfAgreementEnabled
+                    ? 'bg-[#D4A853] border-[#E5B85C]'
+                    : 'bg-slate-800 border-white/15'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
+                    filterSwitches.mtfAgreementEnabled
+                      ? 'translate-x-6 bg-[#0B0F17]'
+                      : 'translate-x-1 bg-slate-300'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* 5. Gemini AI Gate */}
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-md border border-white/10 bg-[#0B0F17]">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-100">
+                  5. Gemini AI Gate ({emaPro.aiConfidenceThreshold}%)
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Live only if enabled · Auto-OFF in Backtest.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={form.aiApproverEnabled !== false}
+                aria-label="Toggle Gemini AI Gate (75%)"
+                onClick={() =>
+                  handleFilterSwitch('geminiGateEnabled', form.aiApproverEnabled === false)
+                }
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
+                  form.aiApproverEnabled !== false
+                    ? 'bg-[#D4A853] border-[#E5B85C]'
+                    : 'bg-slate-800 border-white/15'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
+                    form.aiApproverEnabled !== false
+                      ? 'translate-x-6 bg-[#0B0F17]'
+                      : 'translate-x-1 bg-slate-300'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* 6. USD News Window */}
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-md border border-white/10 bg-[#0B0F17]">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-100">
+                  6. USD News Window ({form.newsClearanceMins} min)
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Auto-OFF in Backtest · Live blackout guard.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={filterSwitches.newsWindowEnabled}
+                aria-label="Toggle USD News Window (60 min)"
+                onClick={() =>
+                  handleFilterSwitch('newsWindowEnabled', !filterSwitches.newsWindowEnabled)
+                }
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
+                  filterSwitches.newsWindowEnabled
+                    ? 'bg-[#D4A853] border-[#E5B85C]'
+                    : 'bg-slate-800 border-white/15'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
+                    filterSwitches.newsWindowEnabled
+                      ? 'translate-x-6 bg-[#0B0F17]'
+                      : 'translate-x-1 bg-slate-300'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* 7. Session Filter */}
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-md border border-white/10 bg-[#0B0F17]">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-100">
+                  7. Session Filter (London / New York)
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Auto-OFF in Backtest · Live session window.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={filterSwitches.sessionFilterEnabled}
+                aria-label="Toggle Session Filter (London / New York)"
+                onClick={() =>
+                  handleFilterSwitch('sessionFilterEnabled', !filterSwitches.sessionFilterEnabled)
+                }
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
+                  filterSwitches.sessionFilterEnabled
+                    ? 'bg-[#D4A853] border-[#E5B85C]'
+                    : 'bg-slate-800 border-white/15'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
+                    filterSwitches.sessionFilterEnabled
+                      ? 'translate-x-6 bg-[#0B0F17]'
+                      : 'translate-x-1 bg-slate-300'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* 8. Risk Management (Backtest Toggle) */}
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-md border border-white/10 bg-[#0B0F17]">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-100">
+                  8. Risk Management (Risk %, Daily Loss, Max Trades)
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  When OFF in backtest: fixed 1% risk, ignores Daily Loss.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={filterSwitches.riskManagementEnabled}
+                aria-label="Toggle Risk Management for Backtest"
+                onClick={() =>
+                  handleFilterSwitch(
+                    'riskManagementEnabled',
+                    !filterSwitches.riskManagementEnabled
+                  )
+                }
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
+                  filterSwitches.riskManagementEnabled
+                    ? 'bg-[#D4A853] border-[#E5B85C]'
+                    : 'bg-slate-800 border-white/15'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
+                    filterSwitches.riskManagementEnabled
+                      ? 'translate-x-6 bg-[#0B0F17]'
+                      : 'translate-x-1 bg-slate-300'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* 9. ATR Stop Loss */}
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-md border border-white/10 bg-[#0B0F17]">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-100">
+                  9. ATR Stop Loss
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  When OFF: uses fixed {form.slPips ?? 15}p Manual SL distance.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={filterSwitches.atrStopLossEnabled}
+                aria-label="Toggle ATR Stop Loss"
+                onClick={() =>
+                  handleFilterSwitch('atrStopLossEnabled', !filterSwitches.atrStopLossEnabled)
+                }
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
+                  filterSwitches.atrStopLossEnabled
+                    ? 'bg-[#D4A853] border-[#E5B85C]'
+                    : 'bg-slate-800 border-white/15'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
+                    filterSwitches.atrStopLossEnabled
+                      ? 'translate-x-6 bg-[#0B0F17]'
+                      : 'translate-x-1 bg-slate-300'
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+        </div>
+
         {/* 3. Trading Sessions & 3-TP Trailing Rules */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="border border-white/8 bg-[#111722] rounded-lg p-5 space-y-4">
@@ -846,24 +1238,26 @@ export function StrategySettingsView({
           </h2>
           <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-4">
             <label className="block text-xs">
-              <span className="text-slate-400">Risk % / Trade (0.5%)</span>
+              <span className="text-slate-400">Risk % / Trade</span>
               <input
                 type="number"
                 step="0.1"
                 min="0.1"
                 max="5"
+                placeholder="0.5"
                 value={form.riskPercent ?? 0.5}
                 onChange={(e) => handleNumChange('riskPercent', e.target.value)}
                 className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono text-xs focus:outline-none focus:border-[#D4A853]"
               />
             </label>
             <label className="block text-xs">
-              <span className="text-slate-400">Max Risk Cap % (1.0%)</span>
+              <span className="text-slate-400">Max Risk Cap %</span>
               <input
                 type="number"
                 step="0.1"
                 min="0.1"
                 max="5"
+                placeholder="1.0"
                 value={emaPro.maxRiskPercent}
                 onChange={(e) => handleEmaNumChange('maxRiskPercent', e.target.value)}
                 className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono text-xs focus:outline-none focus:border-[#D4A853]"
@@ -876,55 +1270,60 @@ export function StrategySettingsView({
                 step="1"
                 min="1"
                 max="10"
+                placeholder="1"
                 value={emaPro.maxSimultaneousPositions}
                 onChange={(e) => handleEmaNumChange('maxSimultaneousPositions', e.target.value)}
                 className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono text-xs focus:outline-none focus:border-[#D4A853]"
               />
             </label>
             <label className="block text-xs">
-              <span className="text-slate-400">Max Trades / Day (10)</span>
+              <span className="text-slate-400">Max Trades / Day</span>
               <input
                 type="number"
                 step="1"
                 min="1"
                 max="30"
+                placeholder="10"
                 value={form.maxTradesPerDay ?? 10}
                 onChange={(e) => handleNumChange('maxTradesPerDay', e.target.value)}
                 className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono text-xs focus:outline-none focus:border-[#D4A853]"
               />
             </label>
             <label className="block text-xs">
-              <span className="text-slate-400">Max / Session (5)</span>
+              <span className="text-slate-400">Max / Session</span>
               <input
                 type="number"
                 step="1"
                 min="1"
                 max="20"
+                placeholder="5"
                 value={emaPro.maxTradesPerSession}
                 onChange={(e) => handleEmaNumChange('maxTradesPerSession', e.target.value)}
                 className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono text-xs focus:outline-none focus:border-[#D4A853]"
               />
             </label>
             <label className="block text-xs">
-              <span className="text-slate-400">Max Daily Loss % (5%)</span>
+              <span className="text-slate-400">Max Daily Loss %</span>
               <input
                 type="number"
                 step="0.5"
                 min="0.5"
                 max="25"
-                value={form.dailyGuardPct ?? 5.0}
+                placeholder="5"
+                value={form.dailyGuardPct ?? 5}
                 onChange={(e) => handleNumChange('dailyGuardPct', e.target.value)}
                 className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono text-xs focus:outline-none focus:border-[#D4A853]"
               />
             </label>
 
             <label className="block text-xs">
-              <span className="text-slate-400">Pause Consecutive Losses (3)</span>
+              <span className="text-slate-400">Pause Consecutive Losses</span>
               <input
                 type="number"
                 step="1"
                 min="1"
                 max="10"
+                placeholder="3"
                 value={form.maxConsecutiveLosses ?? 3}
                 onChange={(e) => handleNumChange('maxConsecutiveLosses', e.target.value)}
                 className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono text-xs focus:outline-none focus:border-[#D4A853]"
@@ -1010,14 +1409,11 @@ export function StrategySettingsView({
               </div>
             </div>
             <label className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-xs text-slate-100 cursor-pointer shrink-0">
-              <span>{form.aiApproverEnabled !== false ? 'Enabled (Required Gate)' : 'Disabled'}</span>
+              <span>{form.aiApproverEnabled !== false ? 'Enabled (Live Only)' : 'Disabled'}</span>
               <input
                 type="checkbox"
                 checked={form.aiApproverEnabled !== false}
-                onChange={(e) => {
-                  setFormDirty(true);
-                  setForm({ ...form, aiApproverEnabled: e.target.checked });
-                }}
+                onChange={(e) => handleFilterSwitch('geminiGateEnabled', e.target.checked)}
                 className="accent-[#D4A853]"
               />
             </label>
@@ -1141,6 +1537,19 @@ export function StrategySettingsView({
               </button>
             </div>
           </div>
+
+          {(saveError || savedNotice) && (
+            <div
+              role={saveError ? 'alert' : 'status'}
+              className={`px-3.5 py-2.5 rounded border text-xs ${
+                saveError
+                  ? 'border-red-500/35 bg-red-950/30 text-red-200'
+                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+              }`}
+            >
+              {saveError || savedNotice}
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-white/8">
             <p className="text-[11px] text-slate-400">

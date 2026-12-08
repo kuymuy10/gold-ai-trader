@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_BACKTEST_FILTER_SWITCHES,
   DEFAULT_EMA_PRO_CONFIG,
   aggregateCandles,
   analyzeSmc,
@@ -1650,6 +1651,96 @@ async function main() {
     assert.equal(migrated.tp2Rr, 2.5);
     assert.equal(migrated.tp3Rr, 0);
     assert.equal(migrated.moveSlToTp2OnTp2, false);
+  });
+
+  await runTest('20. Backtest filter switches work individually, ignore live STOPPED state, and report exact debug counts', async () => {
+    const m5Series: M15Candle[] = [];
+    let px = 2600;
+    for (let i = 0; i < 650; i += 1) {
+      const wave = Math.sin(i / 4) * 2.8;
+      const o = px;
+      const c = o + 0.25 + wave * 0.55;
+      m5Series.push(makeCandle(i, o, Math.max(o, c) + 0.35, Math.min(o, c) - 0.35, c, 5 * 60_000));
+      px = c;
+    }
+
+    // All filters OFF -> executes trades on every checked signal even when live bot state is STOPPED & gates enabled in UI
+    const allOffRes = runEmaStochasticProBacktest({
+      m5Candles: m5Series,
+      periodDays: 30,
+      startingBalance: 100,
+      masterFeedConnected: true,
+      settings: {
+        ...DEFAULT_STRATEGY_SETTINGS,
+        aiApproverEnabled: true,
+        emaPro: mergeEmaProConfig({
+          tradingRunState: 'STOPPED',
+          filterSwitches: {
+            ...DEFAULT_BACKTEST_FILTER_SWITCHES,
+            emaEnabled: false,
+            geminiGateEnabled: true,
+            newsWindowEnabled: true,
+            sessionFilterEnabled: true,
+          },
+        }),
+      },
+    });
+    assert.ok(allOffRes.totalTrades > 0, 'All-filters-OFF backtest must execute trades');
+    assert.ok(allOffRes.debugStats && allOffRes.debugStats.barsChecked > 0);
+    assert.equal(allOffRes.debugStats!.skippedByEma, 0);
+    assert.equal(allOffRes.debugStats!.skippedByStoch, 0);
+    assert.equal(allOffRes.debugStats!.skippedBySmc, 0);
+    assert.equal(allOffRes.debugStats!.skippedByTimeframeDisagreement, 0);
+    assert.equal(allOffRes.debugStats!.skippedByRiskOrDailyLoss, 0);
+    assert.equal(allOffRes.debugStats!.tradesTaken, allOffRes.debugStats!.barsChecked);
+
+    // Default Backtest Profile (EMA ON, all others OFF) -> produces trades > 0 and logs EMA skips
+    const emaOnlyRes = runEmaStochasticProBacktest({
+      m5Candles: m5Series,
+      periodDays: 30,
+      startingBalance: 100,
+      masterFeedConnected: true,
+      settings: {
+        ...DEFAULT_STRATEGY_SETTINGS,
+        emaPro: mergeEmaProConfig({
+          tradingRunState: 'STOPPED',
+          filterSwitches: { ...DEFAULT_BACKTEST_FILTER_SWITCHES, emaEnabled: true },
+        }),
+      },
+    });
+    assert.ok(emaOnlyRes.totalTrades > 0, 'EMA-only backtest must take trades');
+    assert.deepEqual(emaOnlyRes.activeFilters, ['EMA']);
+    assert.ok(emaOnlyRes.debugStats && emaOnlyRes.debugStats.barsChecked > emaOnlyRes.totalTrades);
+    const dbg = emaOnlyRes.debugStats!;
+    assert.equal(
+      dbg.skippedByEma +
+        dbg.skippedByStoch +
+        dbg.skippedBySmc +
+        dbg.skippedByTimeframeDisagreement +
+        dbg.skippedByRiskOrDailyLoss +
+        dbg.tradesTaken,
+      dbg.barsChecked
+    );
+
+    // Turn ON Stochastic -> Stochastic skips > 0
+    const emaStochRes = runEmaStochasticProBacktest({
+      m5Candles: m5Series,
+      periodDays: 30,
+      startingBalance: 100,
+      masterFeedConnected: true,
+      settings: {
+        ...DEFAULT_STRATEGY_SETTINGS,
+        emaPro: mergeEmaProConfig({
+          filterSwitches: {
+            ...DEFAULT_BACKTEST_FILTER_SWITCHES,
+            emaEnabled: true,
+            stochEnabled: true,
+            stochMode: 'STRICT',
+          },
+        }),
+      },
+    });
+    assert.ok(emaStochRes.debugStats!.skippedByStoch > 0, 'Stochastic filter ON must log skippedByStoch');
   });
 
   console.log(`\nALL ${passed} EMA STOCHASTIC PRO TEST SUITES PASSED.`);

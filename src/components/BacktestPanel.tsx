@@ -13,6 +13,7 @@ import type {
   BacktestTradeResult,
   StrategySettings,
 } from '../types/connectivity';
+import { getBacktestActiveFilterLabels } from '../utils/emaStochasticPro';
 
 interface BacktestPanelProps {
   settings: StrategySettings;
@@ -237,9 +238,12 @@ export function BacktestPanel({
     [periodDays, selectedStartBal]
   );
 
+  const activeFilterList = getBacktestActiveFilterLabels(settings.emaPro?.filterSwitches);
+  const filterSignature = `${settings.emaPro?.settingsVersion ?? 1}|${activeFilterList.join('+')}|${settings.riskPercent}|${settings.slPips}|${settings.maxTradesPerDay}`;
+
   useEffect(() => {
     void runRealBacktest('run', periodDays, selectedStartBal);
-  }, [runRealBacktest, periodDays, selectedStartBal]);
+  }, [runRealBacktest, periodDays, selectedStartBal, filterSignature]);
 
   const visibleRows: BacktestTradeResult[] =
     summary && summary.hasRealData
@@ -330,8 +334,16 @@ export function BacktestPanel({
             </h2>
           </div>
           <p className="mt-1 text-xs text-slate-400">
-            H1+M15 Agreed EMA 9·21·50·200 + Strict Stochastic (14,3,3) + Non-Repainting SMC · ATR SL · TP1 1:1.5 (BE) / TP2 1:2.5 · Risk {settings.riskPercent}% · Max {settings.maxTradesPerDay}/day
+            TP1 1:1.5 (BE) / TP2 1:2.5 · Risk {settings.emaPro?.filterSwitches?.riskManagementEnabled ? `${settings.riskPercent}%` : '1.0% (Test Mode)'} · Backtest auto-disables Gemini Gate, USD News Window &amp; Session Filter
           </p>
+          <div className="mt-2 inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded border border-[#D4A853]/35 bg-[#D4A853]/10 text-xs font-mono text-[#E5B85C]">
+            <span>
+              Active:{' '}
+              {(summary?.activeFilters ?? activeFilterList).length > 0
+                ? (summary?.activeFilters ?? activeFilterList).join(' + ')
+                : 'None (All Filters OFF)'}
+            </span>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -518,6 +530,66 @@ export function BacktestPanel({
               </div>
             </div>
           </div>
+
+          {/* Backtest Loop Evaluation Debug Counts */}
+          {summary.debugStats && (
+            <div className="border border-white/8 bg-[#0B0F17] rounded-lg p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-200">
+                  Backtest Loop Debug Counts
+                </span>
+                {summary.debugStats.earlyExitReason && (
+                  <span className="font-mono text-[11px] text-amber-300">
+                    Early Exit: {summary.debugStats.earlyExitReason}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 font-mono tabular-nums text-xs">
+                <div className="px-2.5 py-2 rounded border border-white/8 bg-[#111722]">
+                  <div className="text-[10px] font-sans text-slate-400">Bars checked</div>
+                  <div className="mt-0.5 font-bold text-slate-100">
+                    {summary.debugStats.barsChecked}
+                  </div>
+                </div>
+                <div className="px-2.5 py-2 rounded border border-white/8 bg-[#111722]">
+                  <div className="text-[10px] font-sans text-slate-400">Skipped by EMA</div>
+                  <div className="mt-0.5 font-bold text-slate-200">
+                    {summary.debugStats.skippedByEma}
+                  </div>
+                </div>
+                <div className="px-2.5 py-2 rounded border border-white/8 bg-[#111722]">
+                  <div className="text-[10px] font-sans text-slate-400">Skipped by Stochastic</div>
+                  <div className="mt-0.5 font-bold text-slate-200">
+                    {summary.debugStats.skippedByStoch}
+                  </div>
+                </div>
+                <div className="px-2.5 py-2 rounded border border-white/8 bg-[#111722]">
+                  <div className="text-[10px] font-sans text-slate-400">Skipped by SMC</div>
+                  <div className="mt-0.5 font-bold text-slate-200">
+                    {summary.debugStats.skippedBySmc}
+                  </div>
+                </div>
+                <div className="px-2.5 py-2 rounded border border-white/8 bg-[#111722]">
+                  <div className="text-[10px] font-sans text-slate-400">Skipped by TF Disagreement</div>
+                  <div className="mt-0.5 font-bold text-slate-200">
+                    {summary.debugStats.skippedByTimeframeDisagreement}
+                  </div>
+                </div>
+                <div className="px-2.5 py-2 rounded border border-white/8 bg-[#111722]">
+                  <div className="text-[10px] font-sans text-slate-400">Skipped by Risk/Daily Loss</div>
+                  <div className="mt-0.5 font-bold text-slate-200">
+                    {summary.debugStats.skippedByRiskOrDailyLoss}
+                  </div>
+                </div>
+                <div className="px-2.5 py-2 rounded border border-emerald-500/30 bg-emerald-950/20">
+                  <div className="text-[10px] font-sans text-emerald-300">Trades taken</div>
+                  <div className="mt-0.5 font-bold text-emerald-400">
+                    {summary.debugStats.tradesTaken}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Train (60%) / Validation (20%) / Out-of-Sample (20%) Split Comparison */}
           {summary.splits && summary.splits.length > 0 && (

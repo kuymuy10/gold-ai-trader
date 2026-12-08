@@ -29,6 +29,7 @@ import type {
   MasterConfigSyncBundle,
   MoMoConfig,
   PlanPricing,
+  StrategyFilterSwitches,
   StrategySettings,
   TradeLogEntry,
   UserSyncBundle,
@@ -248,6 +249,18 @@ function sanitizeEmaProConfig(ema?: Partial<EmaStochasticProConfig>): EmaStochas
     settingsVersion: finiteNum(ema?.settingsVersion, 2, 0),
     telegramNotifyExecutions: ema?.telegramNotifyExecutions !== false,
     telegramNotifyTpSl: ema?.telegramNotifyTpSl !== false,
+    filterSwitches: {
+      emaEnabled: ema?.filterSwitches?.emaEnabled !== false,
+      stochEnabled: Boolean(ema?.filterSwitches?.stochEnabled),
+      stochMode: ema?.filterSwitches?.stochMode === 'NORMAL' ? 'NORMAL' : 'STRICT',
+      smcEnabled: Boolean(ema?.filterSwitches?.smcEnabled),
+      mtfAgreementEnabled: Boolean(ema?.filterSwitches?.mtfAgreementEnabled),
+      geminiGateEnabled: Boolean(ema?.filterSwitches?.geminiGateEnabled),
+      newsWindowEnabled: Boolean(ema?.filterSwitches?.newsWindowEnabled),
+      sessionFilterEnabled: Boolean(ema?.filterSwitches?.sessionFilterEnabled),
+      riskManagementEnabled: Boolean(ema?.filterSwitches?.riskManagementEnabled),
+      atrStopLossEnabled: Boolean(ema?.filterSwitches?.atrStopLossEnabled),
+    } satisfies StrategyFilterSwitches,
   };
 }
 

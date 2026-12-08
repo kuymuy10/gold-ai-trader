@@ -5586,6 +5586,41 @@ async function startServer() {
       settingsVersion: prevVersion + 1,
     });
 
+    const nextRiskPercent = Math.max(
+      0.1,
+      Math.min(25, toFiniteNumber(incoming.riskPercent) ?? user.settings.riskPercent ?? 0.5)
+    );
+    const nextDailyGuardPct = Math.max(
+      0.5,
+      Math.min(25, toFiniteNumber(incoming.dailyGuardPct) ?? user.settings.dailyGuardPct ?? 5.0)
+    );
+    const nextMaxTradesPerDay = Math.max(
+      1,
+      Math.min(30, Math.round(toFiniteNumber(incoming.maxTradesPerDay) ?? user.settings.maxTradesPerDay ?? 10))
+    );
+
+    if (nextDailyGuardPct <= nextRiskPercent) {
+      res.status(400).json({
+        ok: false,
+        error: `Validation failed: Daily Loss % (${nextDailyGuardPct}%) must be greater than Risk % (${nextRiskPercent}%).`,
+      });
+      return;
+    }
+    if (nextEmaPro.maxTradesPerSession > nextMaxTradesPerDay) {
+      res.status(400).json({
+        ok: false,
+        error: `Validation failed: Max / Session (${nextEmaPro.maxTradesPerSession}) must be less than or equal to Max Trades / Day (${nextMaxTradesPerDay}).`,
+      });
+      return;
+    }
+    if (nextEmaPro.maxRiskPercent < nextRiskPercent) {
+      res.status(400).json({
+        ok: false,
+        error: `Validation failed: Max Risk Cap % (${nextEmaPro.maxRiskPercent}%) must be greater than or equal to Risk % (${nextRiskPercent}%).`,
+      });
+      return;
+    }
+
     user.settings = {
       ...user.settings,
       strategyMode: nextMode,
@@ -5596,12 +5631,12 @@ async function startServer() {
       slPips: Math.max(5, Math.min(100, toFiniteNumber(incoming.slPips) ?? user.settings.slPips ?? 15)),
       maxSlPips: Math.max(15, Math.min(150, toFiniteNumber(incoming.maxSlPips) ?? user.settings.maxSlPips ?? 25)),
       newsClearanceMins: Math.max(0, toFiniteNumber(incoming.newsClearanceMins) ?? user.settings.newsClearanceMins ?? 60),
-      maxTradesPerDay: Math.max(1, Math.min(30, Math.round(toFiniteNumber(incoming.maxTradesPerDay) ?? user.settings.maxTradesPerDay ?? 10))),
+      maxTradesPerDay: nextMaxTradesPerDay,
       maxConsecutiveLosses: Math.max(1, Math.min(10, Math.round(toFiniteNumber(incoming.maxConsecutiveLosses) ?? user.settings.maxConsecutiveLosses ?? 3))),
-      riskPercent: Math.max(0.1, Math.min(25, toFiniteNumber(incoming.riskPercent) ?? user.settings.riskPercent ?? 0.5)),
+      riskPercent: nextRiskPercent,
       defaultLotSize: Math.max(0.01, toFiniteNumber(incoming.defaultLotSize) ?? user.settings.defaultLotSize ?? 0.01),
       maxAutoLotCap: Math.max(0.01, Math.min(50.0, toFiniteNumber(incoming.maxAutoLotCap) ?? user.settings.maxAutoLotCap ?? 0.5)),
-      dailyGuardPct: Math.max(0.5, Math.min(25, toFiniteNumber(incoming.dailyGuardPct) ?? user.settings.dailyGuardPct ?? 5.0)),
+      dailyGuardPct: nextDailyGuardPct,
       autoLogSignals:
         typeof incoming.autoLogSignals === 'boolean'
           ? incoming.autoLogSignals
