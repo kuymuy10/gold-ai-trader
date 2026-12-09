@@ -501,7 +501,7 @@ export function StrategySettingsView({
             </h1>
           </div>
           <p className="mt-1 text-xs text-slate-400">
-            Active Engine: EMA STOCHASTIC PRO (H1/M15/M5 + SMC + Gemini AI) · Broker Feed: TickerAll MT5 + Multi-Broker Bridge · Settings v{emaPro.settingsVersion}
+            Active Engine: EMA STOCHASTIC PRO (H1/M15/M5 + SMC + Gemini AI) · Execution: Direct TickerAll MT5 REST API · Settings v{emaPro.settingsVersion}
           </p>
         </div>
 
@@ -626,7 +626,7 @@ export function StrategySettingsView({
           {emaPro.liveTradingAuthorized && (
             <div className="p-2.5 rounded border border-amber-500/40 bg-amber-950/25 text-[11px] text-amber-200 flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 shrink-0" />
-              Live Trading Authorization enabled: real MT5 bridge orders can execute whenever Demo-Only Safety Lock is unchecked or account is verified Live.
+              Server Demo-Only Safety Lock remains enforced whenever TICKERALL_ALLOW_LIVE_EXECUTION is not enabled in Railway.
             </div>
           )}
         </div>

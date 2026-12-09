@@ -35,8 +35,13 @@ import {
 } from './src/utils/dynamicSpread.ts';
 import {
   closeAllPositionsSafely,
+  closeSinglePositionViaTickerAll,
+  ensureXmDemoAccountSession,
   executeTradeViaTickerAllAdapter,
+  getTickerAllAccountSnapshot,
   getTickerAllCapabilitiesReport,
+  modifyOpenPositionViaTickerAll,
+  syncUserAccountFromTickerAll,
 } from './server/tickerAllExecution.ts';
 import {
   extractBarsFromTickerAllPayload,
@@ -72,6 +77,7 @@ import {
   incrementTickerAllQuota,
   isAdminAuthenticated,
   isBrokerSetupComplete,
+  isLiveExecutionAllowedByEnv,
   issueAdminSessionCookie,
   issueUserSessionCookie,
   normalizeBrokerSetup,
@@ -1139,12 +1145,10 @@ function getUserSnapshot(user: StoredUser) {
       currency: 'USD',
       sourceEndpoint: user.brokerConnected
         ? user.balanceSyncSource === 'TICKERALL_MT5'
-          ? `TickerAll MT5 Sync (#${user.mt5Login})`
-          : user.balanceSyncSource === 'BROKER_BRIDGE'
-            ? `Broker Bridge Sync (#${user.mt5Login})`
-            : user.balanceSyncSource === 'TRADE_PNL'
-              ? `Live Trade P&L (${user.brokerName})`
-              : `Broker: ${user.brokerName} (${user.accountType})`
+          ? `TickerAll MT5 Direct (#${user.mt5Login})`
+          : user.balanceSyncSource === 'TRADE_PNL'
+            ? `TickerAll MT5 (${user.brokerName})`
+            : `Broker: ${user.brokerName} (${user.accountType})`
         : null,
       statusMessage: user.brokerConnected
         ? user.lastBalanceSyncAt
@@ -1364,6 +1368,17 @@ function notifyTelegramTpSlEvent(
   });
 }
 
+const tickerAllPosActionInFlight = new Set<string>();
+
+function isTradeManagedByTickerAll(user: StoredUser, trade: TradeLogEntry): boolean {
+  return (user.tradeOrders ?? []).some(
+    (o) =>
+      o.adapterUsed === 'TICKERALL_API' &&
+      Boolean(o.brokerTicket || o.brokerOrderId) &&
+      (o.id === trade.orderId || (trade.signalId && o.signalId === trade.signalId))
+  );
+}
+
 function resolveUserOpenTradesAtPrice(
   user: StoredUser,
   priceOrQuote: number | { bid?: number | null; ask?: number | null; last: number | null },
@@ -1384,6 +1399,112 @@ function resolveUserOpenTradesAtPrice(
     if (t.status !== 'OPEN' || !isGoldSymbol(t.symbol)) continue;
     // Single unified exit/trigger price
     const price = roundToDigits(last, spec.digits);
+    const tickerAllManaged = isTradeManagedByTickerAll(user, t);
+
+    // Positions executed via TickerAll MT5 are reconciled against actual broker /positions & /history.
+    // On live ticks, only execute real partial close / SL trailing requests via TickerAll REST (no fake P&L balance mutation).
+    if (tickerAllManaged) {
+      const isBuy = t.side === 'BUY';
+      const tp1 = typeof t.tp1 === 'number' && Number.isFinite(t.tp1) ? t.tp1 : null;
+      const tp2 = typeof t.tp2 === 'number' && Number.isFinite(t.tp2) ? t.tp2 : null;
+      if (tp1 !== null && !t.tp1Hit && (isBuy ? price >= tp1 : price <= tp1)) {
+        const keyTp1 = `${user.id}:${t.id}:tp1`;
+        if (!tickerAllPosActionInFlight.has(keyTp1)) {
+          tickerAllPosActionInFlight.add(keyTp1);
+          const nextStop =
+            typeof t.tp3 === 'number' && Number.isFinite(t.tp3) && cfg.moveSlToTp1OnTp1
+              ? roundToDigits(tp1, spec.digits)
+              : cfg.moveSlToTp1OnTp1
+                ? roundToDigits(t.entry, spec.digits)
+                : t.stop;
+          const partialVol = cfg.partialProfitEnabled
+            ? Math.max(0.01, round2(t.lots * (typeof t.tp3 === 'number' ? 0.34 : 0.5)))
+            : null;
+          void (async () => {
+            try {
+              const freshUser = findUserById(user.id);
+              const freshTrade = freshUser?.tradeLog.find((tr) => tr.id === t.id);
+              if (!freshUser || !freshTrade || freshTrade.status !== 'OPEN' || freshTrade.tp1Hit) return;
+              if (partialVol && freshTrade.lots > partialVol + 0.005) {
+                await closeSinglePositionViaTickerAll({
+                  user: freshUser,
+                  trade: freshTrade,
+                  volume: partialVol,
+                  idempotencySuffix: `tp1-${freshTrade.id}`,
+                });
+              }
+              if (Math.abs(nextStop - freshTrade.stop) >= spec.pointSize) {
+                await modifyOpenPositionViaTickerAll({
+                  user: freshUser,
+                  trade: freshTrade,
+                  stopLoss: nextStop,
+                  idempotencySuffix: `tp1-sl-${freshTrade.id}`,
+                });
+              }
+              freshTrade.tp1Hit = true;
+              freshTrade.breakevenMoved = true;
+              freshTrade.stop = nextStop;
+              freshTrade.notes = `${freshTrade.notes} · TP1 hit @ $${tp1.toFixed(spec.digits)}, SL trailed to $${nextStop.toFixed(spec.digits)}`;
+              await syncUserAccountFromTickerAll({ user: freshUser, reconcileOpenTrades: true });
+              saveStoreNow();
+              broadcastSse('status');
+            } catch (err) {
+              console.error('[TickerAll TP1 trailing action error]', err);
+            } finally {
+              tickerAllPosActionInFlight.delete(keyTp1);
+            }
+          })();
+        }
+      } else if (
+        tp2 !== null &&
+        t.tp1Hit &&
+        !t.tp2Hit &&
+        typeof t.tp3 === 'number' &&
+        Number.isFinite(t.tp3) &&
+        (isBuy ? price >= tp2 : price <= tp2)
+      ) {
+        const keyTp2 = `${user.id}:${t.id}:tp2`;
+        if (!tickerAllPosActionInFlight.has(keyTp2)) {
+          tickerAllPosActionInFlight.add(keyTp2);
+          const nextStop = cfg.moveSlToTp2OnTp2 ? roundToDigits(tp2, spec.digits) : t.stop;
+          const partialVol = cfg.partialProfitEnabled ? Math.max(0.01, round2(t.lots * 0.33)) : null;
+          void (async () => {
+            try {
+              const freshUser = findUserById(user.id);
+              const freshTrade = freshUser?.tradeLog.find((tr) => tr.id === t.id);
+              if (!freshUser || !freshTrade || freshTrade.status !== 'OPEN' || freshTrade.tp2Hit) return;
+              if (partialVol && freshTrade.lots > partialVol + 0.005) {
+                await closeSinglePositionViaTickerAll({
+                  user: freshUser,
+                  trade: freshTrade,
+                  volume: partialVol,
+                  idempotencySuffix: `tp2-${freshTrade.id}`,
+                });
+              }
+              if (Math.abs(nextStop - freshTrade.stop) >= spec.pointSize) {
+                await modifyOpenPositionViaTickerAll({
+                  user: freshUser,
+                  trade: freshTrade,
+                  stopLoss: nextStop,
+                  idempotencySuffix: `tp2-sl-${freshTrade.id}`,
+                });
+              }
+              freshTrade.tp2Hit = true;
+              freshTrade.stop = nextStop;
+              freshTrade.notes = `${freshTrade.notes} · TP2 hit @ $${tp2.toFixed(spec.digits)}, SL trailed to $${nextStop.toFixed(spec.digits)}`;
+              await syncUserAccountFromTickerAll({ user: freshUser, reconcileOpenTrades: true });
+              saveStoreNow();
+              broadcastSse('status');
+            } catch (err) {
+              console.error('[TickerAll TP2 trailing action error]', err);
+            } finally {
+              tickerAllPosActionInFlight.delete(keyTp2);
+            }
+          })();
+        }
+      }
+      continue;
+    }
 
     // 3-Target Trailing Model (TP1 -> SL=TP1 -> TP2 -> SL=TP2 -> TP3)
     const hasThreeTargets =
@@ -1764,250 +1885,88 @@ function resolveUserOpenTradesAtPrice(
   return changed;
 }
 
-async function dispatchOrderToUserBroker(
-  user: StoredUser,
-  order: {
-    symbol: string;
-    side: 'BUY' | 'SELL';
-    lots: number;
-    entry: number;
-    stop: number;
-    target: number;
-  }
-): Promise<{ sent: boolean; detail: string; balanceUpdated?: boolean }> {
-  const bridgeUrl = (user.brokerBridgeUrl || '').trim();
-  if (!bridgeUrl) {
-    return {
-      sent: true,
-      detail: `Executed via ${user.brokerName} (${user.accountType} #${user.mt5Login})`,
-    };
-  }
-  const urlCheck = isSafeExternalUrl(bridgeUrl);
-  if (!urlCheck.safe) {
-    return { sent: false, detail: `Blocked unsafe broker bridge URL` };
-  }
-  try {
-    const apiKey = user.brokerApiKeyEnc ? decryptSecret(user.brokerApiKeyEnc) : '';
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    };
-    if (apiKey) {
-      headers.Authorization = `Bearer ${apiKey}`;
-      headers['X-API-Key'] = apiKey;
-    }
-    const resp = await fetch(bridgeUrl, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        action: 'order',
-        broker: user.brokerName,
-        server: user.brokerServer,
-        account: user.mt5Login,
-        accountType: user.accountType,
-        ...order,
-      }),
-      signal: AbortSignal.timeout(5000),
-    });
-    let balanceUpdated = false;
-    try {
-      const text = await resp.text();
-      if (resp.ok && text) {
-        const parsed = JSON.parse(text) as unknown;
-        const metrics = extractAccountMetrics(parsed, null, user.mt5Login);
-        if (metrics && (metrics.balance !== null || metrics.equity !== null)) {
-          const freshUser = findUserById(user.id);
-          if (freshUser) {
-            applyLiveBrokerBalanceUpdate(freshUser, metrics, 'BROKER_BRIDGE');
-            saveStoreNow();
-            broadcastSse('status');
-            balanceUpdated = true;
-          }
-        }
-      }
-    } catch {
-      // Ignore non-JSON bridge order response
-    }
-    return {
-      sent: resp.ok,
-      detail: `Broker HTTP ${resp.status} (${user.brokerName} #${user.mt5Login})`,
-      balanceUpdated,
-    };
-  } catch (err) {
-    return {
-      sent: false,
-      detail: `Broker bridge error: ${err instanceof Error ? err.message : 'network error'}`,
-    };
-  }
-}
-
 const bridgeSyncInFlight = new Set<string>();
 
-async function syncUserBalanceFromBridge(user: StoredUser): Promise<{
+async function syncUserBalanceViaTickerAll(user: StoredUser): Promise<{
   ok: boolean;
   updated: boolean;
-  source: 'BROKER_BRIDGE' | 'TICKERALL_MT5' | 'LOCAL_EQUITY';
+  source: 'TICKERALL_MT5' | 'LOCAL_EQUITY';
   balance: number;
   equity: number;
   message: string;
 }> {
-  const bridgeUrl = (user.brokerBridgeUrl || '').trim();
   const nowIso = new Date().toISOString();
 
-  if (bridgeUrl) {
-    const urlCheck = isSafeExternalUrl(bridgeUrl);
-    if (!urlCheck.safe) {
+  if (!bridgeSyncInFlight.has(user.id)) {
+    bridgeSyncInFlight.add(user.id);
+    try {
+      const syncRes = await syncUserAccountFromTickerAll({
+        user,
+        reconcileOpenTrades: true,
+      });
+      if (syncRes.ok) {
+        if (syncRes.updated) {
+          recomputeUserTradeCountsForToday(user, getLusakaClock().dateLusaka);
+        }
+        saveStoreNow();
+        broadcastSse('status');
+        return {
+          ok: true,
+          updated: syncRes.updated,
+          source: 'TICKERALL_MT5',
+          balance: syncRes.balance,
+          equity: syncRes.equity,
+          message: syncRes.message,
+        };
+      }
+      // If TickerAll account snapshot was unavailable, still update matching master stream balance if connected
+      const tickerAcct = (state.accountInfo.accountNumber || state.config.mt5AccountNumber || '').trim();
+      const userAcct = (user.mt5Login || '').trim();
+      if (
+        user.brokerConnected &&
+        tickerAcct &&
+        userAcct &&
+        tickerAcct === userAcct &&
+        (state.accountInfo.balance !== null || state.accountInfo.equity !== null)
+      ) {
+        const changed = applyLiveBrokerBalanceUpdate(
+          user,
+          { balance: state.accountInfo.balance, equity: state.accountInfo.equity },
+          'TICKERALL_MT5',
+          nowIso
+        );
+        saveStoreNow();
+        broadcastSse('status');
+        return {
+          ok: true,
+          updated: changed,
+          source: 'TICKERALL_MT5',
+          balance: round2(user.balance),
+          equity: round2(user.equity),
+          message: `Synced from connected MT5 account #${tickerAcct}: $${user.balance.toFixed(2)}`,
+        };
+      }
+
       return {
         ok: false,
         updated: false,
         source: 'LOCAL_EQUITY',
         balance: round2(user.balance),
         equity: round2(user.equity),
-        message: 'Blocked unsafe broker bridge URL',
+        message: syncRes.message,
       };
-    }
-    if (!bridgeSyncInFlight.has(user.id)) {
-      bridgeSyncInFlight.add(user.id);
-      try {
-        const apiKey = user.brokerApiKeyEnc ? decryptSecret(user.brokerApiKeyEnc) : '';
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        };
-        if (apiKey) {
-          headers.Authorization = `Bearer ${apiKey}`;
-          headers['X-API-Key'] = apiKey;
-        }
-        let metrics: ReturnType<typeof extractAccountMetrics> = null;
-        let lastStatus = 0;
-
-        // Try GET ?action=balance&account=... first, then POST { action: 'balance', ... }
-        try {
-          const u = new URL(bridgeUrl);
-          u.searchParams.set('action', 'balance');
-          if (user.mt5Login) u.searchParams.set('account', user.mt5Login);
-          const getRes = await fetch(u.toString(), {
-            method: 'GET',
-            headers,
-            signal: AbortSignal.timeout(4500),
-          });
-          lastStatus = getRes.status;
-          if (getRes.ok) {
-            const raw = await getRes.text();
-            if (raw) {
-              metrics = extractAccountMetrics(JSON.parse(raw) as unknown, null, user.mt5Login);
-            }
-          }
-        } catch {
-          // Fall back to POST
-        }
-
-        if (!metrics) {
-          const postRes = await fetch(bridgeUrl, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              action: 'balance',
-              broker: user.brokerName,
-              server: user.brokerServer,
-              account: user.mt5Login,
-              accountType: user.accountType,
-            }),
-            signal: AbortSignal.timeout(4500),
-          });
-          lastStatus = postRes.status;
-          if (postRes.ok) {
-            const raw = await postRes.text();
-            if (raw) {
-              metrics = extractAccountMetrics(JSON.parse(raw) as unknown, null, user.mt5Login);
-            }
-          }
-        }
-
-        if (metrics && (metrics.balance !== null || metrics.equity !== null)) {
-          const changed = applyLiveBrokerBalanceUpdate(user, metrics, 'BROKER_BRIDGE', nowIso);
-          saveStoreNow();
-          broadcastSse('status');
-          return {
-            ok: true,
-            updated: changed,
-            source: 'BROKER_BRIDGE',
-            balance: round2(user.balance),
-            equity: round2(user.equity),
-            message: `Synced from Broker Bridge (#${user.mt5Login || 'MT5'}): $${user.balance.toFixed(2)}`,
-          };
-        }
-
-        return {
-          ok: false,
-          updated: false,
-          source: 'LOCAL_EQUITY',
-          balance: round2(user.balance),
-          equity: round2(user.equity),
-          message:
-            lastStatus > 0
-              ? `Broker Bridge responded HTTP ${lastStatus} without balance/equity fields`
-              : 'Unable to reach Broker Bridge URL for balance sync',
-        };
-      } catch (err) {
-        return {
-          ok: false,
-          updated: false,
-          source: 'LOCAL_EQUITY',
-          balance: round2(user.balance),
-          equity: round2(user.equity),
-          message: `Broker Bridge error: ${err instanceof Error ? err.message : 'network error'}`,
-        };
-      } finally {
-        bridgeSyncInFlight.delete(user.id);
-      }
+    } finally {
+      bridgeSyncInFlight.delete(user.id);
     }
   }
 
-  // Fallback 1: Sync from matching TickerAll master MT5 account if account number matches
-  const tickerAcct = (state.accountInfo.accountNumber || state.config.mt5AccountNumber || '').trim();
-  const userAcct = (user.mt5Login || '').trim();
-  if (
-    user.brokerConnected &&
-    tickerAcct &&
-    userAcct &&
-    tickerAcct === userAcct &&
-    (state.accountInfo.balance !== null || state.accountInfo.equity !== null)
-  ) {
-    const changed = applyLiveBrokerBalanceUpdate(
-      user,
-      { balance: state.accountInfo.balance, equity: state.accountInfo.equity },
-      'TICKERALL_MT5',
-      nowIso
-    );
-    saveStoreNow();
-    broadcastSse('status');
-    return {
-      ok: true,
-      updated: changed,
-      source: 'TICKERALL_MT5',
-      balance: round2(user.balance),
-      equity: round2(user.equity),
-      message: `Synced from connected MT5 account #${tickerAcct}: $${user.balance.toFixed(2)}`,
-    };
-  }
-
-  // Fallback 2: Recalculate live floating equity against current Gold price & open trades
-  const livePrice = getEffectiveProxyPrice();
-  const eqChanged = recomputeUserFloatingEquity(user, livePrice);
-  user.lastBalanceSyncAt = nowIso;
-  if (!user.balanceSyncSource) user.balanceSyncSource = 'TRADE_PNL';
-  if (eqChanged) {
-    saveStoreNow();
-    broadcastSse('status');
-  }
   return {
     ok: true,
-    updated: eqChanged,
-    source: 'LOCAL_EQUITY',
+    updated: false,
+    source: 'TICKERALL_MT5',
     balance: round2(user.balance),
     equity: round2(user.equity),
-    message: `Account balance $${user.balance.toFixed(2)} · Floating equity $${user.equity.toFixed(2)} (updated by bot P&L)`,
+    message: 'TickerAll account sync already in progress.',
   };
 }
 
@@ -2235,7 +2194,8 @@ async function approveAndExecuteAutoTrade(params: {
     });
     freshUser.tradeOrders = [orderRec, ...(freshUser.tradeOrders ?? [])].slice(0, 120);
 
-    if (orderRec.status !== 'FILLED' && orderRec.status !== 'DEMO_SIMULATED') {
+    if (orderRec.status !== 'FILLED') {
+      const isUncertain = orderRec.status === 'UNCONFIRMED';
       freshUser.signalHistory.unshift({
         id: `hist-execblk-${sig.id}`,
         timestamp: new Date().toISOString(),
@@ -2251,7 +2211,7 @@ async function approveAndExecuteAutoTrade(params: {
         tp2: sig.tp2,
         tp3: sig.tp3 ?? null,
         aiConfidence: approvalToStore?.confidencePct ?? null,
-        signalStatus: 'REJECTED',
+        signalStatus: isUncertain ? 'WAITING' : 'REJECTED',
         setupStatus: sig.setupLabel ?? 'Execution Gate',
         blockReason: `${orderRec.status}: ${orderRec.errorMessage || 'No execution confirmation from TickerAll/Broker'}`,
       });
@@ -2284,13 +2244,13 @@ async function approveAndExecuteAutoTrade(params: {
       tp2Hit: false,
       breakevenMoved: false,
       rrRatio: sig.rrRatio,
-      lots: lotToUse,
-      riskDollars: round2(Math.abs(execEntry - sig.stop) * lotToUse * symbolSpec.contractSize),
+      lots: orderRec.lots || lotToUse,
+      riskDollars: round2(Math.abs(execEntry - sig.stop) * (orderRec.lots || lotToUse) * symbolSpec.contractSize),
       status: 'OPEN',
-      executionStatus: orderRec.status,
+      executionStatus: 'FILLED',
       exitPrice: null,
       pnlDollars: null,
-      notes: `AUTO EMA STOCHASTIC PRO (${orderRec.status}) via ${freshUser.brokerName} (#${freshUser.mt5Login})${approvalToStore ? ` · AI ${approvalToStore.confidencePct}%` : ''}`,
+      notes: `AUTO EMA STOCHASTIC PRO (TICKERALL #${orderRec.brokerTicket ?? orderRec.brokerOrderId ?? 'N/A'}) via ${freshUser.brokerName} (#${freshUser.mt5Login})${approvalToStore ? ` · AI ${approvalToStore.confidencePct}%` : ''}`,
       setupStatus: sig.setupLabel ?? sig.setupType ?? 'EMA STOCHASTIC PRO',
       executionMode: 'AUTO',
       feedSource: 'TickerAll MT5 Master Feed',
@@ -2604,7 +2564,7 @@ async function executeTelegramSignalForUser(
 
   const feedReady = isGold
     ? feedInfo.isLive
-    : Boolean(feedInfo.isLive || (freshUser.brokerConnected && freshUser.brokerBridgeUrl.trim()) || freshUser.accountType === 'Demo');
+    : Boolean(feedInfo.isLive || freshUser.brokerConnected);
 
   const orderRec = await executeTradeViaTickerAllAdapter({
     user: freshUser,
@@ -2620,7 +2580,8 @@ async function executeTelegramSignalForUser(
 
   freshUser.tradeOrders = [orderRec, ...(freshUser.tradeOrders ?? [])].slice(0, 120);
 
-  if (orderRec.status !== 'FILLED' && orderRec.status !== 'DEMO_SIMULATED') {
+  if (orderRec.status !== 'FILLED') {
+    const isUncertain = orderRec.status === 'UNCONFIRMED';
     const note = `${orderRec.status}: ${orderRec.errorMessage || 'Order rejected by execution gate'}`;
     freshUser.signalHistory.unshift({
       id: `hist-tg-execblk-${signalId}`,
@@ -2636,7 +2597,7 @@ async function executeTelegramSignalForUser(
       tp2,
       tp3,
       aiConfidence: approvalToStore?.confidencePct ?? null,
-      signalStatus: 'REJECTED',
+      signalStatus: isUncertain ? 'WAITING' : 'REJECTED',
       setupStatus: `Telegram (${msg.channelTitle})`,
       blockReason: note,
     });
@@ -2671,13 +2632,13 @@ async function executeTelegramSignalForUser(
     tp2Hit: false,
     breakevenMoved: false,
     rrRatio,
-    lots: autoLot,
+    lots: orderRec.lots || autoLot,
     riskDollars: riskDollarsEst,
     status: 'OPEN',
-    executionStatus: orderRec.status,
+    executionStatus: 'FILLED',
     exitPrice: null,
     pnlDollars: null,
-    notes: `AUTO TELEGRAM (${msg.channelTitle}) (${orderRec.status}) via ${freshUser.brokerName} (#${freshUser.mt5Login})${approvalToStore ? ` · AI ${approvalToStore.confidencePct}%` : ''}`,
+    notes: `AUTO TELEGRAM (${msg.channelTitle}) (TICKERALL #${orderRec.brokerTicket ?? orderRec.brokerOrderId ?? 'N/A'}) via ${freshUser.brokerName} (#${freshUser.mt5Login})${approvalToStore ? ` · AI ${approvalToStore.confidencePct}%` : ''}`,
     setupStatus: `Telegram (${msg.channelTitle})`,
     executionMode: 'AUTO',
     feedSource: `Telegram User API (${msg.channelTitle})`,
@@ -4864,11 +4825,12 @@ async function startServer() {
             : initialSettings.emaPro?.xauusdSymbol || 'GOLD';
     initialSettings.maxAutoLotCap =
       variant === 'CENT_USD' || variant === 'CENT_USC' ? 10.0 : initialSettings.maxAutoLotCap;
+    const allowLiveNow = isLiveExecutionAllowedByEnv();
     initialSettings.emaPro = {
       ...(initialSettings.emaPro ?? DEFAULT_EMA_PRO_CONFIG),
       xauusdSymbol: suggestedSymbol,
-      demoOnlyMode: accountType !== 'Live',
-      liveTradingAuthorized: accountType === 'Live',
+      demoOnlyMode: !allowLiveNow || accountType !== 'Live',
+      liveTradingAuthorized: allowLiveNow && accountType === 'Live',
     };
 
     const newUser: StoredUser = {
@@ -4882,7 +4844,7 @@ async function startServer() {
       mt5Login,
       brokerApiKeyEnc: brokerApiKey ? encryptSecret(brokerApiKey) : '',
       brokerApiKeyLast4: brokerApiKey ? brokerApiKey.slice(-4) : '',
-      brokerBridgeUrl,
+      brokerBridgeUrl: '',
       brokerConnected: Boolean(mt5Login && brokerName),
       brokerSetup,
       accountType,
@@ -5351,7 +5313,7 @@ async function startServer() {
     res.json(getUserBotSnapshot(user, Date.now()));
   });
 
-  app.post('/api/user/broker', (req: Request, res: Response) => {
+  app.post('/api/user/broker', async (req: Request, res: Response) => {
     const user = getAuthenticatedUser(req);
     if (!user) {
       res.status(401).json({ ok: false, error: 'Login required' });
@@ -5385,29 +5347,24 @@ async function startServer() {
       user.brokerServer = body.brokerServer.trim();
     }
     if (typeof body.mt5Login === 'string') {
+      if (body.mt5Login.trim() !== user.mt5Login.trim()) {
+        user.tickerAllAccountId = null;
+        user.tickerAllLastAuthError = null;
+      }
       user.mt5Login = body.mt5Login.trim();
     }
-    if (typeof body.brokerBridgeUrl === 'string') {
-      const trimmedBridge = body.brokerBridgeUrl.trim();
-      if (trimmedBridge) {
-        const urlCheck = isSafeExternalUrl(trimmedBridge);
-        if (!urlCheck.safe) {
-          res.status(400).json({
-            ok: false,
-            error: urlCheck.reason || 'Broker bridge URL is not a permitted external URL.',
-          });
-          return;
-        }
-      }
-      user.brokerBridgeUrl = trimmedBridge;
-    }
+    // Broker Bridge Webhooks are retired in favor of direct TickerAll MT5 execution
+    user.brokerBridgeUrl = '';
+    user.tickerAllLastAuthError = null;
+
     if (body.accountType === 'Demo' || body.accountType === 'Live') {
+      const allowLiveNow = isLiveExecutionAllowedByEnv();
       user.accountType = body.accountType;
       const curEma = mergeEmaProConfig(user.settings.emaPro);
       user.settings.emaPro = {
         ...curEma,
-        demoOnlyMode: body.accountType !== 'Live',
-        liveTradingAuthorized: body.accountType === 'Live' ? true : curEma.liveTradingAuthorized,
+        demoOnlyMode: !allowLiveNow || body.accountType !== 'Live',
+        liveTradingAuthorized: allowLiveNow && body.accountType === 'Live',
       };
     }
     if (typeof body.brokerApiKey === 'string' && body.brokerApiKey.trim()) {
@@ -5439,9 +5396,23 @@ async function startServer() {
     if (!user.brokerConnected || wrongSetup || !setupDone) {
       user.autoTradeEnabled = false;
     }
+    let tickerAllSessionStatus: { connected: boolean; accountId: string | null; message: string } | null = null;
+    if (user.brokerConnected && user.accountType === 'Demo') {
+      const syncRes = await syncUserBalanceViaTickerAll(user);
+      tickerAllSessionStatus = {
+        connected: syncRes.ok,
+        accountId: user.tickerAllAccountId ?? null,
+        message: syncRes.message,
+      };
+    }
     saveStoreNow();
     broadcastSse('status');
-    res.json({ ok: true, user: toPublicUser(user), snapshot: getUserSnapshot(user) });
+    res.json({
+      ok: true,
+      tickerAllSessionStatus,
+      user: toPublicUser(user),
+      snapshot: getUserSnapshot(user),
+    });
   });
 
   app.post('/api/user/broker/sync-balance', async (req: Request, res: Response) => {
@@ -5450,7 +5421,7 @@ async function startServer() {
       res.status(401).json({ ok: false, error: 'Login required' });
       return;
     }
-    const result = await syncUserBalanceFromBridge(user);
+    const result = await syncUserBalanceViaTickerAll(user);
     res.status(result.ok ? 200 : 502).json({
       ok: result.ok,
       updated: result.updated,
@@ -5464,48 +5435,11 @@ async function startServer() {
     });
   });
 
-  app.post('/api/broker/balance-webhook', (req: Request, res: Response) => {
-    const authHeader = String(req.headers.authorization || '');
-    const bearer = authHeader.toLowerCase().startsWith('bearer ')
-      ? authHeader.slice(7).trim()
-      : '';
-    const token = bearer || String(req.headers['x-api-key'] || '').trim();
-    const body = (req.body || {}) as {
-      mt5Login?: string | number;
-      account?: string | number;
-      balance?: number;
-      equity?: number;
-    };
-    const mt5Login = String(body.mt5Login ?? body.account ?? '').trim();
-    if (!token || !mt5Login) {
-      res.status(400).json({ ok: false, error: 'Authorization token and mt5Login are required' });
-      return;
-    }
-    const targetUser = getStore().users.find(
-      (u) =>
-        u.status === 'ACTIVE' &&
-        u.brokerConnected &&
-        u.mt5Login.trim() === mt5Login &&
-        u.brokerApiKeyEnc &&
-        decryptSecret(u.brokerApiKeyEnc) === token
-    );
-    if (!targetUser) {
-      res.status(401).json({ ok: false, error: 'Invalid broker credentials or account not found' });
-      return;
-    }
-    const metrics = extractAccountMetrics(body, null, mt5Login);
-    if (!metrics || (metrics.balance === null && metrics.equity === null)) {
-      res.status(400).json({ ok: false, error: 'Valid balance or equity number is required' });
-      return;
-    }
-    const changed = applyLiveBrokerBalanceUpdate(targetUser, metrics, 'BROKER_BRIDGE');
-    saveStoreNow();
-    broadcastSse('status');
-    res.json({
-      ok: true,
-      updated: changed,
-      balance: round2(targetUser.balance),
-      equity: round2(targetUser.equity),
+  app.post('/api/broker/balance-webhook', (_req: Request, res: Response) => {
+    res.status(410).json({
+      ok: false,
+      error:
+        'Legacy Broker Bridge Webhook is disabled. Balance & positions sync directly from TickerAll MT5.',
     });
   });
 
@@ -5555,13 +5489,23 @@ async function startServer() {
         });
         return;
       }
-      if (user.accountType === 'Live') {
+      if (user.accountType === 'Live' && !isLiveExecutionAllowedByEnv()) {
+        user.autoTradeEnabled = false;
         const curEma = mergeEmaProConfig(user.settings.emaPro);
         user.settings.emaPro = {
           ...curEma,
-          demoOnlyMode: false,
-          liveTradingAuthorized: true,
+          demoOnlyMode: true,
+          liveTradingAuthorized: false,
         };
+        saveStoreNow();
+        res.status(403).json({
+          ok: false,
+          error:
+            'Demo-Only Safety Lock active (Phase 1): Live MT5 auto-trading is disabled. Connect your XM Demo account instead.',
+          user: toPublicUser(user),
+          snapshot: getUserSnapshot(user),
+        });
+        return;
       }
     }
     user.autoTradeEnabled = desired;
@@ -5580,11 +5524,14 @@ async function startServer() {
     const prevVersion = user.settings.emaPro?.settingsVersion ?? 1;
     const nextMode = 'EMA_STOCHASTIC_PRO' as const;
 
-    const nextEmaPro = mergeEmaProConfig({
+    const mergedEmaPro = mergeEmaProConfig({
       ...(user.settings.emaPro ?? DEFAULT_EMA_PRO_CONFIG),
       ...(incoming.emaPro ?? {}),
       settingsVersion: prevVersion + 1,
     });
+    const nextEmaPro = !isLiveExecutionAllowedByEnv()
+      ? { ...mergedEmaPro, demoOnlyMode: true, liveTradingAuthorized: false }
+      : mergedEmaPro;
 
     const nextRiskPercent = Math.max(
       0.1,
@@ -6311,18 +6258,129 @@ async function startServer() {
     }
 
     const activeStrategyModule = 'EMA_STOCHASTIC_PRO' as const;
+    const tradeId = body.id || `trd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const signalId = body.signalId || `man-${tradeId}`;
+    const symbol = body.symbol || user.settings.emaPro?.xauusdSymbol || 'XAUUSD';
+    const isSignalOnlyManual =
+      body.executionStatus === 'SIGNAL_ONLY' || body.status === 'SIGNALED';
+
+    let finalOrderId: string | undefined;
+    let finalExecStatus: TradeLogEntry['executionStatus'] = isSignalOnlyManual ? 'SIGNAL_ONLY' : 'FILLED';
+    let finalEntry = roundToDigits(entryPrice, manualSpec.digits);
+    let finalLots = lots;
+    let finalNotes = body.notes || 'Manual EMA STOCHASTIC PRO execution';
+
+    if (!isSignalOnlyManual && (body.status === undefined || body.status === 'OPEN')) {
+      const manualSignal: TradeSignal = {
+        id: signalId,
+        timestamp: new Date(nowMs).toISOString(),
+        lusakaTime: clock.timeLusaka,
+        strategy: session,
+        strategyModule: 'EMA_STOCHASTIC_PRO',
+        action: side,
+        symbol,
+        entry: finalEntry,
+        stop: roundToDigits(stopPrice, manualSpec.digits),
+        tp1: tp1Price,
+        tp2: roundToDigits(tp2Input, manualSpec.digits),
+        tp3: resolvedTp3,
+        target: roundToDigits(resolvedTp3 ?? tp2Input, manualSpec.digits),
+        rrRatio: Number(body.rrRatio ?? 2.5),
+        riskDollars: round2(
+          toFiniteNumber(body.riskDollars) ?? Math.abs(entryPrice - stopPrice) * lots * manualSpec.contractSize
+        ),
+        suggestedLots: lots,
+        reason: finalNotes,
+        conditions: [],
+      };
+
+      // Temporarily allow manual execution check even if autoTradeEnabled is OFF
+      const prevAutoFlag = user.autoTradeEnabled;
+      const prevCfgMode = user.settings.emaPro?.tradingMode;
+      const prevRunState = user.settings.emaPro?.tradingRunState;
+      user.autoTradeEnabled = true;
+      if (user.settings.emaPro) {
+        if (user.settings.emaPro.tradingMode === 'SIGNALS_ONLY') {
+          user.settings.emaPro.tradingMode = 'AUTOMATIC_TRADING';
+        }
+        user.settings.emaPro.tradingRunState = 'RUNNING';
+      }
+
+      let orderRec: TradeOrderRecord;
+      try {
+        orderRec = await executeTradeViaTickerAllAdapter({
+          user,
+          signal: manualSignal,
+          latestMarketPrice: manualQuoteCtx.latestPrice ?? finalEntry,
+          symbolSpec: manualSpec,
+          spreadEvaluation: manualSpreadCheck,
+          feedConnected: Boolean(feedInfo.isLive || getAdminTickerAllKey()),
+          isWeekend: clock.isWeekend,
+          nowMs,
+        });
+      } finally {
+        user.autoTradeEnabled = prevAutoFlag;
+        if (user.settings.emaPro) {
+          if (prevCfgMode) user.settings.emaPro.tradingMode = prevCfgMode;
+          if (prevRunState) user.settings.emaPro.tradingRunState = prevRunState;
+        }
+      }
+
+      user.tradeOrders = [orderRec, ...(user.tradeOrders ?? [])].slice(0, 120);
+
+      if (orderRec.status !== 'FILLED') {
+        user.notifications = [
+          {
+            id: `notif-man-${Date.now()}`,
+            timestamp: new Date().toISOString(),
+            level: orderRec.status === 'UNCONFIRMED' ? ('WARNING' as const) : ('CRITICAL' as const),
+            title:
+              orderRec.status === 'UNCONFIRMED'
+                ? 'Manual Order Unconfirmed on MT5'
+                : 'Manual TickerAll Order Rejected',
+            detail: orderRec.errorMessage || orderRec.status,
+            read: false,
+          },
+          ...(user.notifications ?? []),
+        ].slice(0, 80);
+        saveStoreNow();
+        broadcastSse('status');
+        const httpCode =
+          orderRec.status === 'UNCONFIRMED'
+            ? 202
+            : orderRec.status === 'EXECUTION_UNAVAILABLE'
+              ? 503
+              : 422;
+        res.status(httpCode).json({
+          ok: false,
+          unconfirmed: orderRec.status === 'UNCONFIRMED',
+          error: orderRec.errorMessage || `TickerAll status: ${orderRec.status}`,
+          order: orderRec,
+          snapshot: getUserSnapshot(user),
+        });
+        return;
+      }
+
+      finalOrderId = orderRec.id;
+      finalExecStatus = 'FILLED';
+      finalEntry = orderRec.actualFillPrice ?? finalEntry;
+      finalLots = orderRec.lots || lots;
+      finalNotes = `${finalNotes} · TickerAll MT5 #${orderRec.brokerTicket ?? orderRec.brokerOrderId ?? 'N/A'}`;
+    }
+
     const newEntry: TradeLogEntry = {
-      id: body.id || `trd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      signalId: body.signalId,
+      id: tradeId,
+      signalId,
+      orderId: finalOrderId,
       dateLusaka: body.dateLusaka || clock.dateLusaka,
       timeLusaka: body.timeLusaka || clock.timeLusaka,
       timestamp: body.timestamp || new Date().toISOString(),
       session,
       strategyModule: activeStrategyModule,
       marketCondition: body.marketCondition,
-      symbol: body.symbol || user.settings.emaPro?.xauusdSymbol || 'XAUUSD',
+      symbol,
       side,
-      entry: roundToDigits(entryPrice, manualSpec.digits),
+      entry: finalEntry,
       stop: roundToDigits(stopPrice, manualSpec.digits),
       tp1: tp1Price,
       tp2: roundToDigits(tp2Input, manualSpec.digits),
@@ -6332,13 +6390,13 @@ async function startServer() {
       tp2Hit: false,
       breakevenMoved: false,
       rrRatio: Number(body.rrRatio ?? 2.5),
-      lots,
-      riskDollars: round2(toFiniteNumber(body.riskDollars) ?? Math.abs(entryPrice - stopPrice) * lots * manualSpec.contractSize),
+      lots: finalLots,
+      riskDollars: round2(toFiniteNumber(body.riskDollars) ?? Math.abs(finalEntry - stopPrice) * finalLots * manualSpec.contractSize),
       status: body.status || 'OPEN',
-      executionStatus: body.executionStatus ?? 'SUBMITTED',
+      executionStatus: finalExecStatus,
       exitPrice: body.exitPrice ?? null,
       pnlDollars: body.pnlDollars ?? null,
-      notes: body.notes || 'Manual EMA STOCHASTIC PRO execution',
+      notes: finalNotes,
       setupStatus: body.setupStatus ?? 'EMA Pro Manual',
       executionMode: body.executionMode === 'AUTO' ? 'AUTO' : 'MANUAL',
       feedSource: body.feedSource || 'TickerAll MT5 Master Feed',
@@ -6352,72 +6410,19 @@ async function startServer() {
     if (user.tradeLog.length > 200) user.tradeLog.length = 200;
     recomputeUserTradeCountsForToday(user, clock.dateLusaka);
     if (newEntry.status === 'OPEN') {
-      recomputeUserFloatingEquity(user, getEffectiveProxyPrice());
+      void syncUserBalanceViaTickerAll(user);
       notifyTelegramTradeExecution(
         user,
         newEntry,
         newEntry.executionMode === 'AUTO' ? 'Auto Execution' : 'Manual Execution'
       );
     }
-    if (newEntry.status === 'OPEN' && user.brokerConnected && (user.brokerBridgeUrl || '').trim()) {
-      const dispatchRes = await dispatchOrderToUserBroker(user, {
-        symbol: newEntry.symbol || manualSpec.symbol || 'GOLD',
-        side: newEntry.side,
-        lots: newEntry.lots,
-        entry: newEntry.entry,
-        stop: newEntry.stop,
-        target: newEntry.target,
-      });
-      const orderRec: TradeOrderRecord = {
-        id: `ord-man-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        signalId: newEntry.signalId || newEntry.id,
-        idempotencyKey: `${user.id}:${newEntry.id}`,
-        timestamp: new Date().toISOString(),
-        lusakaTime: clock.timeLusaka,
-        symbol: newEntry.symbol || manualSpec.symbol || 'XAUUSD',
-        side: newEntry.side,
-        requestedEntry: newEntry.entry,
-        actualFillPrice: dispatchRes.sent ? newEntry.entry : null,
-        lots: newEntry.lots,
-        stop: newEntry.stop,
-        tp1: newEntry.tp1 ?? null,
-        tp2: newEntry.tp2 ?? null,
-        tp3: newEntry.tp3 ?? null,
-        status: dispatchRes.sent ? 'FILLED' : 'REJECTED',
-        brokerOrderId: dispatchRes.sent ? `BRG-${Date.now()}` : null,
-        environment: user.accountType === 'Live' ? 'LIVE' : 'DEMO',
-        adapterUsed: 'BROKER_BRIDGE',
-        errorMessage: dispatchRes.sent ? null : dispatchRes.detail,
-      };
-      user.tradeOrders = [orderRec, ...(user.tradeOrders ?? [])].slice(0, 120);
-      const savedIdx = user.tradeLog.findIndex((t) => t.id === newEntry.id);
-      if (savedIdx !== -1) {
-        user.tradeLog[savedIdx] = {
-          ...user.tradeLog[savedIdx],
-          orderId: orderRec.id,
-          executionStatus: dispatchRes.sent ? 'FILLED' : 'REJECTED',
-        };
-      }
-      if (!dispatchRes.sent) {
-        user.notifications = [
-          {
-            id: `notif-man-${Date.now()}`,
-            timestamp: new Date().toISOString(),
-            level: 'WARNING' as const,
-            title: 'Manual Broker Dispatch Failed',
-            detail: dispatchRes.detail,
-            read: false,
-          },
-          ...(user.notifications ?? []),
-        ].slice(0, 80);
-      }
-    }
     saveStoreNow();
     broadcastSse('status');
     res.json(getUserSnapshot(user));
   });
 
-  app.patch('/api/trades/:id', (req: Request, res: Response) => {
+  app.patch('/api/trades/:id', async (req: Request, res: Response) => {
     const user = getAuthenticatedUser(req);
     if (!user) {
       res.status(401).json({ ok: false, error: 'Login required' });
@@ -6440,9 +6445,64 @@ async function startServer() {
       res.status(400).json({ ok: false, error: 'Unsupported trade status' });
       return;
     }
+
     const nextStatus = body.status ?? existing.status;
-    let nextExit: number | null = existing.exitPrice;
-    if (body.exitPrice !== undefined) {
+    const tickerAllManaged = isTradeManagedByTickerAll(user, existing);
+    let brokerClosePrice: number | null = null;
+    let brokerRealizedProfit: number | null = null;
+
+    // Close or modify real MT5 position via TickerAll when managed by TickerAll
+    if (tickerAllManaged && existing.status === 'OPEN') {
+      if (nextStatus === 'CLOSED' || nextStatus === 'TP_HIT' || nextStatus === 'SL_HIT') {
+        const closeRes = await closeSinglePositionViaTickerAll({
+          user,
+          trade: existing,
+          idempotencySuffix: `manual-close-${Date.now()}`,
+        });
+        if (!closeRes.ok) {
+          res.status(closeRes.uncertain ? 202 : 422).json({
+            ok: false,
+            unconfirmed: Boolean(closeRes.uncertain),
+            error: closeRes.message,
+            snapshot: getUserSnapshot(user),
+          });
+          return;
+        }
+        if (typeof closeRes.result?.closePrice === 'number' && Number.isFinite(closeRes.result.closePrice)) {
+          brokerClosePrice = closeRes.result.closePrice;
+        }
+        if (typeof closeRes.result?.profit === 'number') {
+          brokerRealizedProfit = round2(
+            (closeRes.result.profit ?? 0) +
+              (closeRes.result.swap ?? 0) +
+              (closeRes.result.commission ?? 0)
+          );
+        }
+      } else if (body.stop !== undefined || body.target !== undefined) {
+        const nextSl =
+          typeof body.stop === 'number' && Number.isFinite(body.stop)
+            ? roundToDigits(body.stop, tradeSpec.digits)
+            : undefined;
+        const nextTp =
+          typeof body.target === 'number' && Number.isFinite(body.target)
+            ? roundToDigits(body.target, tradeSpec.digits)
+            : undefined;
+        const modRes = await modifyOpenPositionViaTickerAll({
+          user,
+          trade: existing,
+          stopLoss: nextSl,
+          takeProfit: nextTp,
+          idempotencySuffix: `manual-mod-${Date.now()}`,
+        });
+        if (!modRes.ok) {
+          res.status(422).json({ ok: false, error: modRes.message, snapshot: getUserSnapshot(user) });
+          return;
+        }
+      }
+    }
+
+    let nextExit: number | null = brokerClosePrice ?? existing.exitPrice;
+    if (nextExit === null && body.exitPrice !== undefined) {
       if (body.exitPrice === null) {
         nextExit = null;
       } else {
@@ -6462,7 +6522,12 @@ async function startServer() {
 
     const alreadyCreditedTp1 =
       typeof existing.tp1RealizedPnl === 'number' ? existing.tp1RealizedPnl : 0;
-    let pnlDollars = body.pnlDollars !== undefined ? toFiniteNumber(body.pnlDollars) : existing.pnlDollars;
+    let pnlDollars =
+      brokerRealizedProfit !== null
+        ? brokerRealizedProfit
+        : body.pnlDollars !== undefined
+          ? toFiniteNumber(body.pnlDollars)
+          : existing.pnlDollars;
     if (pnlDollars === null && nextExit !== null) {
       if (existing.tp1Hit && typeof existing.tp1RealizedPnl === 'number') {
         const runnerDiff =
@@ -6476,7 +6541,12 @@ async function startServer() {
     }
 
     let balanceAfter = existing.balanceAfter ?? null;
-    if (
+    if (tickerAllManaged) {
+      if (nextStatus === 'TP_HIT' || nextStatus === 'SL_HIT' || nextStatus === 'CLOSED') {
+        await syncUserAccountFromTickerAll({ user, reconcileOpenTrades: false });
+        balanceAfter = user.balance;
+      }
+    } else if (
       existing.balanceAfter === null &&
       pnlDollars !== null &&
       (nextStatus === 'TP_HIT' || nextStatus === 'SL_HIT' || nextStatus === 'CLOSED')
@@ -6491,6 +6561,14 @@ async function startServer() {
 
     const updatedTrade: TradeLogEntry = {
       ...existing,
+      stop:
+        typeof body.stop === 'number' && Number.isFinite(body.stop)
+          ? roundToDigits(body.stop, tradeSpec.digits)
+          : existing.stop,
+      target:
+        typeof body.target === 'number' && Number.isFinite(body.target)
+          ? roundToDigits(body.target, tradeSpec.digits)
+          : existing.target,
       status: nextStatus,
       ...(nextStatus !== 'OPEN' && nextStatus !== 'SIGNALED' && !existing.closedAt
         ? { closedAt: new Date().toISOString() }
@@ -7199,6 +7277,51 @@ async function startServer() {
     });
   });
 
+  // Read-only Phase 1 XM Demo verification endpoint (checks session, balance, equity, open positions; places 0 orders)
+  app.get('/api/admin/tickerall/demo-verify', async (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin authentication required' });
+      return;
+    }
+    const sessionRes = await ensureXmDemoAccountSession({
+      forceReconnect: req.query.reconnect === 'true',
+    });
+    if (sessionRes.ok === false) {
+      res.status(422).json({
+        ok: false,
+        code: sessionRes.code,
+        error: sessionRes.message,
+        demoOnlySafetyLock: !isLiveExecutionAllowedByEnv(),
+      });
+      return;
+    }
+    try {
+      const snap = await getTickerAllAccountSnapshot(sessionRes.accountId);
+      res.json({
+        ok: true,
+        accountId: sessionRes.accountId,
+        isDemo: snap.isDemo,
+        server: snap.server || sessionRes.server,
+        accountNumber: String(snap.accountNumber ?? sessionRes.accountNumber),
+        status: snap.status,
+        demoOnlySafetyLock: !isLiveExecutionAllowedByEnv(),
+        balance: snap.account?.balance ?? null,
+        equity: snap.account?.equity ?? null,
+        currency: snap.account?.currency ?? 'USD',
+        leverage: snap.account?.leverage ?? null,
+        openPositionsCount: Array.isArray(snap.positions) ? snap.positions.length : 0,
+        pendingOrdersCount: Array.isArray(snap.orders) ? snap.orders.length : 0,
+      });
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        accountId: sessionRes.accountId,
+        error: err instanceof Error ? err.message : 'Unable to fetch XM Demo account snapshot from TickerAll',
+        demoOnlySafetyLock: !isLiveExecutionAllowedByEnv(),
+      });
+    }
+  });
+
   app.post('/api/admin/users/:id/action', (req: Request, res: Response) => {
     if (!isAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin authentication required' });
@@ -7608,8 +7731,13 @@ async function startServer() {
           lastBridgeSyncCycleMs = nowMs;
           syncUsersWithTickerAllAccountInfo();
           for (const user of getStore().users) {
-            if (user.status === 'ACTIVE' && user.brokerConnected && (user.brokerBridgeUrl || '').trim()) {
-              void syncUserBalanceFromBridge(user);
+            if (
+              user.status === 'ACTIVE' &&
+              user.brokerConnected &&
+              user.accountType === 'Demo' &&
+              (user.tickerAllAccountId || getAdminTickerAllKey())
+            ) {
+              void syncUserBalanceViaTickerAll(user);
             }
           }
         }

@@ -548,7 +548,7 @@ export function SessionBotView({
               }`}
             >
               {emaCfg.demoOnlyMode && !emaCfg.liveTradingAuthorized
-                ? 'Demo Paper Only (Safe Lock)'
+                ? 'TickerAll XM Demo (Safe Lock)'
                 : 'Live Execution Authorized'}
             </span>
             <span
@@ -1328,7 +1328,7 @@ export function SessionBotView({
               </div>
             )}
             <div className="mt-2 px-3 py-2 rounded border border-[#D4A853]/25 bg-[#D4A853]/8 text-[11px] text-[#E5B85C]">
-              <strong>Bridge:</strong> {user?.brokerName || 'MT5'} ({user?.accountType || 'Demo'}) via TickerAll Master Feed + Optional Broker Bridge Webhook
+              <strong>Execution:</strong> {user?.brokerName || 'XM'} ({user?.accountType || 'Demo'}) via Direct TickerAll MT5 REST API
             </div>
 
             <div className="mt-4 flex items-center gap-3">

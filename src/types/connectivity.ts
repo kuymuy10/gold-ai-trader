@@ -709,11 +709,26 @@ export interface TradeOrderRecord {
   tp1: number | null;
   tp2: number | null;
   tp3: number | null;
-  status: 'SUBMITTED' | 'ACCEPTED' | 'FILLED' | 'REJECTED' | 'EXECUTION_UNAVAILABLE' | 'DEMO_SIMULATED';
+  status:
+    | 'SUBMITTED'
+    | 'ACCEPTED'
+    | 'FILLED'
+    | 'REJECTED'
+    | 'EXECUTION_UNAVAILABLE'
+    | 'UNCONFIRMED'
+    | 'DEMO_SIMULATED';
   brokerOrderId: string | null;
   environment: 'DEMO' | 'LIVE';
   adapterUsed: 'TICKERALL_API' | 'BROKER_BRIDGE' | 'DEMO_PAPER' | 'NONE';
   errorMessage: string | null;
+  tickerAllAccountId?: string | null;
+  brokerTicket?: number | string | null;
+  brokerComment?: string | null;
+  errorCode?: string | null;
+  executionUncertain?: boolean;
+  verifiedViaBrokerPositions?: boolean;
+  closePrice?: number | null;
+  realizedProfit?: number | null;
 }
 
 export interface RiskEventRecord {

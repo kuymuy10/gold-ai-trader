@@ -897,7 +897,7 @@ export function TradeLogView({
               TickerAll Execution Adapter Orders (Idempotent MT5 Broker Dispatch)
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Tracks every automatic execution attempt, idempotency key, adapter used (BROKER_BRIDGE / DEMO_PAPER / NONE), fill price, and broker status.
+              Tracks every execution attempt, Idempotency-Key, adapter used (TICKERALL_API / NONE), verified fill price, and MT5 broker ticket status.
             </p>
           </div>
           {tradeOrders.length === 0 ? (
@@ -940,9 +940,11 @@ export function TradeLogView({
                       <td className="py-2.5 pr-3">
                         <span
                           className={`px-1.5 py-0.5 rounded border text-[10px] ${
-                            ord.status === 'FILLED' || ord.status === 'DEMO_SIMULATED'
+                            ord.status === 'FILLED'
                               ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                              : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                              : ord.status === 'UNCONFIRMED'
+                                ? 'border-sky-500/35 bg-sky-500/10 text-sky-300'
+                                : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
                           }`}
                         >
                           {ord.status}

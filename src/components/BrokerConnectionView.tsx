@@ -45,7 +45,6 @@ export function BrokerConnectionView({
   const [mt5Login, setMt5Login] = useState(user.mt5Login);
   const [accountType, setAccountType] = useState<'Demo' | 'Live'>(user.accountType);
   const [brokerApiKey, setBrokerApiKey] = useState('');
-  const [brokerBridgeUrl, setBrokerBridgeUrl] = useState(user.brokerBridgeUrl);
   const [balance, setBalance] = useState(user.balance.toFixed(2));
   const [brokerSetup, setBrokerSetup] = useState<BrokerAccountSetup>(
     user.brokerSetup ?? {
@@ -85,7 +84,6 @@ export function BrokerConnectionView({
     setBrokerServer(user.brokerServer);
     setMt5Login(user.mt5Login);
     setAccountType(user.accountType);
-    setBrokerBridgeUrl(user.brokerBridgeUrl);
     if (user.brokerSetup) {
       setBrokerSetup(user.brokerSetup);
     }
@@ -96,7 +94,6 @@ export function BrokerConnectionView({
     user.brokerServer,
     user.mt5Login,
     user.accountType,
-    user.brokerBridgeUrl,
     user.brokerSetup,
   ]);
 
@@ -145,7 +142,6 @@ export function BrokerConnectionView({
           brokerServer,
           mt5Login,
           accountType,
-          brokerBridgeUrl,
           brokerSetup: { ...brokerSetup, selectedBrokerPreset: brokerPreset },
           ...(parsedBalance !== null ? { balance: parsedBalance } : {}),
           ...(brokerApiKey.trim() ? { brokerApiKey: brokerApiKey.trim() } : {}),
@@ -170,13 +166,14 @@ export function BrokerConnectionView({
             text: 'Saved. Complete Broker Setup First (MT5 + Account Type + USD/USC + Leverage) to unlock AUTO TRADE.',
             isError: true,
           });
-        } else if (json.user.accountType === 'Live' && !brokerBridgeUrl.trim()) {
+        } else if (json.user.accountType === 'Live') {
           setNotice({
-            text: `Live ${json.user.brokerName} account verified & authorized. Add your Broker Bridge Webhook URL above to dispatch live automatic MT5 orders.`,
+            text: `Live account details saved, but Phase 1 Demo-Only Safety Lock restricts automatic execution to your verified XM Demo account via TickerAll.`,
+            isError: true,
           });
         } else {
           setNotice({
-            text: `Broker connection (${json.user.brokerName} · ${json.user.accountType}) verified. AUTO TRADE is unlocked.`,
+            text: `Broker connection (${json.user.brokerName} · ${json.user.accountType}) verified for Direct TickerAll MT5 execution. AUTO TRADE is unlocked.`,
           });
         }
         onUserUpdated(json.user, json.snapshot);
@@ -302,7 +299,7 @@ export function BrokerConnectionView({
             <div className="text-[11px] text-slate-400 mt-0.5">
               {user.balanceSyncSource
                 ? `Auto-Sync: ${user.balanceSyncSource}`
-                : 'Auto-updates on TP1 / Close / Bridge'}
+                : 'Auto-updates via Direct TickerAll MT5'}
               {autoLot ? ` · Lot ${autoLot.effectiveLot.toFixed(2)}` : ''}
               {symbolSpec ? ` · ${symbolSpec.contractSize} ${isUscUnit ? 'cent-oz' : 'oz'}/lot` : ''}
             </div>
@@ -368,10 +365,10 @@ export function BrokerConnectionView({
         </div>
 
         {accountType === 'Live' && (
-          <div className="p-3 rounded-md border border-[#D4A853]/40 bg-[#D4A853]/10 flex items-start gap-2.5 text-xs text-[#E5B85C]">
+          <div className="p-3 rounded-md border border-amber-500/45 bg-amber-950/25 flex items-start gap-2.5 text-xs text-amber-200">
             <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
-              <strong>Live Account Execution Mode:</strong> Saving a Live MT5 account automatically authorizes Live execution rules. Enter your <strong>Broker Bridge Webhook URL</strong> below so automatic signals dispatch directly to your live {brokerPreset === 'Other' ? customBrokerName || 'MT5' : brokerPreset} MT5 EA/bridge.
+              <strong>Demo-Only Safety Lock (Phase 1):</strong> Automatic MT5 execution via TickerAll is locked to your configured <strong>XM Demo</strong> account. Live real-money orders are disabled until explicitly authorized in server configuration.
             </span>
           </div>
         )}
@@ -502,21 +499,15 @@ export function BrokerConnectionView({
               className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono"
             />
           </label>
-          <label className="block sm:col-span-2 lg:col-span-3">
-            <span className="text-slate-400">
-              Broker Bridge Webhook URL ({accountType === 'Live' ? 'Required for Live MT5 Auto-Orders' : 'Optional — routes orders to your MT5 EA/bridge'})
-            </span>
-            <input
-              type="url"
-              placeholder="https://your-mt5-bridge.example.com/orders"
-              value={brokerBridgeUrl}
-              onChange={(e) => {
-                setFormDirty(true);
-                setBrokerBridgeUrl(e.target.value);
-              }}
-              className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 font-mono"
-            />
-          </label>
+          <div className="sm:col-span-2 lg:col-span-3 p-3 rounded border border-sky-500/30 bg-sky-950/15 text-xs text-sky-200 flex items-start gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold">Execution Provider: Direct TickerAll MT5 REST API</div>
+              <p className="text-[11px] text-slate-300 mt-0.5">
+                Orders, position modifications, partial closes, and balance verification execute directly through TickerAll&apos;s server-side MT5 session using your Railway environment credentials (no external EA or Broker Bridge Webhook required).
+              </p>
+            </div>
+          </div>
         </div>
 
         {/* Broker Account Setup Check */}

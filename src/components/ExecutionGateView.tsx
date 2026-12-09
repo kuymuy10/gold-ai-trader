@@ -515,9 +515,11 @@ export function ExecutionGateView({
                   </span>
                   <span
                     className={
-                      ord.status === 'FILLED' || ord.status === 'ACCEPTED' || ord.status === 'DEMO_SIMULATED'
+                      ord.status === 'FILLED' || ord.status === 'ACCEPTED'
                         ? 'text-emerald-300'
-                        : 'text-amber-300'
+                        : ord.status === 'UNCONFIRMED'
+                          ? 'text-sky-300'
+                          : 'text-amber-300'
                     }
                   >
                     {ord.status}

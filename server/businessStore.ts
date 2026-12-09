@@ -366,6 +366,10 @@ export interface StoredUser {
   telegramMessages?: TelegramChannelMessage[];
   firebaseUid?: string | null;
   firebaseEmail?: string | null;
+  tickerAllAccountId?: string | null;
+  tickerAllLastSessionExpiresAt?: string | null;
+  tickerAllIsDemo?: boolean | null;
+  tickerAllLastAuthError?: string | null;
   pinResetCodeHash?: string | null;
   pinResetExpiresAt?: string | null;
   lastAdminActionAt?: string | null;
@@ -408,7 +412,18 @@ const DEFAULT_MOMO: MoMoConfig = {
 
 function createInitialStore(): BusinessStoreData {
   const envKey = process.env.TICKERALL_API_KEY?.trim() || '';
-  const envPass = process.env.MT5_PASSWORD?.trim() || '';
+  const envPass =
+    process.env.TICKERALL_XM_DEMO_PASSWORD?.trim() ||
+    process.env.MT5_PASSWORD?.trim() ||
+    '';
+  const envServer =
+    process.env.TICKERALL_XM_DEMO_SERVER?.trim() ||
+    process.env.MT5_SERVER?.trim() ||
+    '';
+  const envAccount =
+    process.env.TICKERALL_XM_DEMO_ACCOUNT?.trim() ||
+    process.env.MT5_ACCOUNT?.trim() ||
+    '';
   const adminPass = process.env.ADMIN_PASSWORD?.trim() || 'GoldAdmin2026!';
 
   return {
@@ -417,8 +432,8 @@ function createInitialStore(): BusinessStoreData {
       apiKeyEnc: envKey ? encryptSecret(envKey) : '',
       apiKeyLast4: envKey ? envKey.slice(-4) : '',
       baseUrl: process.env.TICKERALL_BASE_URL?.trim() || 'https://api.tickerall.com',
-      brokerServer: process.env.MT5_SERVER?.trim() || '',
-      mt5AccountNumber: process.env.MT5_ACCOUNT?.trim() || '',
+      brokerServer: envServer,
+      mt5AccountNumber: envAccount,
       passwordEnc: envPass ? encryptSecret(envPass) : '',
       quotaUsed: 0,
       desiredConnected: false,
@@ -716,6 +731,10 @@ function loadStoreFromDisk(): BusinessStoreData {
         u.telegramMessages = [];
         dirty = true;
       }
+      if (u.tickerAllLastAuthError) {
+        u.tickerAllLastAuthError = null;
+        dirty = true;
+      }
     }
     // Sync admin password hash with configured ADMIN_PASSWORD or default unless custom PIN was set
     const expectedAdminPass = process.env.ADMIN_PASSWORD?.trim() || 'GoldAdmin2026!';
@@ -842,7 +861,46 @@ export function getAdminMasterPassword(): string {
     const dec = decryptSecret(storeData.tickerAllMaster.passwordEnc);
     if (dec) return dec;
   }
-  return process.env.MT5_PASSWORD?.trim() || '';
+  return (
+    process.env.TICKERALL_XM_DEMO_PASSWORD?.trim() ||
+    process.env.MT5_PASSWORD?.trim() ||
+    ''
+  );
+}
+
+export function isLiveExecutionAllowedByEnv(): boolean {
+  return process.env.TICKERALL_ALLOW_LIVE_EXECUTION?.trim().toLowerCase() === 'true';
+}
+
+export function getXmDemoEnvConfig() {
+  const baseUrl =
+    process.env.TICKERALL_BASE_URL?.trim() ||
+    storeData.tickerAllMaster.baseUrl?.trim() ||
+    'https://api.tickerall.com';
+  const apiKey = getAdminTickerAllKey();
+  const accountNumber =
+    process.env.TICKERALL_XM_DEMO_ACCOUNT?.trim() ||
+    process.env.MT5_ACCOUNT?.trim() ||
+    storeData.tickerAllMaster.mt5AccountNumber?.trim() ||
+    '';
+  const server =
+    process.env.TICKERALL_XM_DEMO_SERVER?.trim() ||
+    process.env.MT5_SERVER?.trim() ||
+    storeData.tickerAllMaster.brokerServer?.trim() ||
+    '';
+  const password =
+    process.env.TICKERALL_XM_DEMO_PASSWORD?.trim() ||
+    process.env.MT5_PASSWORD?.trim() ||
+    getAdminMasterPassword();
+  const accountId = process.env.TICKERALL_XM_DEMO_ACCOUNT_ID?.trim() || '';
+  return {
+    baseUrl: baseUrl.replace(/\/+$/, ''),
+    apiKey,
+    accountNumber,
+    server,
+    password,
+    accountId,
+  };
 }
 
 export function incrementTickerAllQuota(amount = 1) {

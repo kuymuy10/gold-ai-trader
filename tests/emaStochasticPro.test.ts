@@ -562,7 +562,115 @@ async function main() {
     });
     assert.equal(gateDisc.allowed, false);
 
-    // d) Demo mode execution & Idempotency guarantee
+    // d) Mocked Direct TickerAll MT5 XM Demo execution & Idempotency guarantee
+    let postOrderCalls = 0;
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.endsWith('/v1/accounts') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            accounts: [
+              {
+                id: 'acc-xm-demo-1',
+                broker: 'mt5',
+                server: 'XMGlobal-MT5 9',
+                accountNumber: '100001',
+                isDemo: true,
+                status: 'connected',
+                hot: true,
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/v1/accounts/acc-xm-demo-1/orders') && method === 'POST') {
+        postOrderCalls += 1;
+        return new Response(
+          JSON.stringify({
+            ticket: 881001,
+            symbol: 'XAUUSD',
+            side: 'BUY',
+            type: 'market',
+            volume: 0.02,
+            price: 2700.12,
+            stopLoss: 2697,
+            takeProfit: 2709,
+            status: 'filled',
+            timestamp: new Date(BASE_MONDAY_UTC_MS + 1000).toISOString(),
+          }),
+          { status: 201 }
+        );
+      }
+      if (url.endsWith('/v1/accounts/acc-xm-demo-1/positions') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            accountId: 'acc-xm-demo-1',
+            positions: [
+              {
+                ticket: 881001,
+                symbol: 'XAUUSD',
+                side: 'BUY',
+                volume: 0.02,
+                entryPrice: 2700.12,
+                stopLoss: 2697,
+                takeProfit: 2709,
+                profit: 0.4,
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/v1/accounts/acc-xm-demo-1/positions/close-all') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                ticket: 881001,
+                symbol: 'XAUUSD',
+                side: 'BUY',
+                status: 'ok',
+                closed: true,
+                closePrice: 2704,
+                dealTicket: 9901,
+                profit: 7.76,
+                swap: 0,
+                commission: 0,
+              },
+            ],
+            summary: { requested: 1, ok: 1, failed: 0 },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/v1/accounts/acc-xm-demo-1') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            id: 'acc-xm-demo-1',
+            broker: 'mt5',
+            server: 'XMGlobal-MT5 9',
+            accountNumber: '100001',
+            isDemo: true,
+            status: 'connected',
+            account: { balance: 1007.76, equity: 1007.76 },
+            positions: [],
+            orders: [],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ error: 'NOT_MOCKED' }), { status: 404 });
+    };
+
+    const mockOpts = {
+      apiKey: 'tk_test_key',
+      baseUrl: 'https://api.tickerall.com',
+      accountId: 'acc-xm-demo-1',
+      fetchFn: mockFetch,
+    };
+
     const firstOrd = await executeTradeViaTickerAllAdapter({
       user: demoUser,
       signal: sampleSignal,
@@ -570,8 +678,13 @@ async function main() {
       feedConnected: true,
       isWeekend: false,
       nowMs: BASE_MONDAY_UTC_MS + 1000,
+      tickerAllOptions: mockOpts,
     });
-    assert.equal(firstOrd.status, 'DEMO_SIMULATED');
+    assert.equal(firstOrd.status, 'FILLED');
+    assert.equal(firstOrd.adapterUsed, 'TICKERALL_API');
+    assert.equal(firstOrd.brokerTicket, 881001);
+    assert.equal(postOrderCalls, 1);
+
     const duplicateOrd = await executeTradeViaTickerAllAdapter({
       user: demoUser,
       signal: sampleSignal,
@@ -579,19 +692,24 @@ async function main() {
       feedConnected: true,
       isWeekend: false,
       nowMs: BASE_MONDAY_UTC_MS + 2000,
+      tickerAllOptions: mockOpts,
     });
     assert.equal(duplicateOrd.id, firstOrd.id, 'Duplicate signal ID must return same idempotent order record');
+    assert.equal(postOrderCalls, 1, 'Idempotency guard must prevent a duplicate POST /orders call');
 
-    // e) closeAllPositionsSafely requires confirm=true and closes user.tradeLog
+    // e) closeAllPositionsSafely requires confirm=true and closes real MT5 position via TickerAll
+    demoUser.tradeOrders = [firstOrd];
     demoUser.tradeLog.push({
       id: 'trd-open-1',
+      signalId: sampleSignal.id,
+      orderId: firstOrd.id,
       dateLusaka: '2026-11-16',
       timeLusaka: '08:05:00',
       timestamp: new Date(BASE_MONDAY_UTC_MS).toISOString(),
       session: 'ASIAN_SESSION',
       symbol: 'XAUUSD',
       side: 'BUY',
-      entry: 2700,
+      entry: 2700.12,
       stop: 2697,
       tp1: 2703,
       tp2: 2706,
@@ -609,6 +727,7 @@ async function main() {
       user: demoUser,
       confirm: false,
       latestMarketPrice: 2704,
+      tickerAllOptions: mockOpts,
     });
     assert.equal(unconfirmedClose.ok, false);
     assert.equal(demoUser.tradeLog[0].status, 'OPEN');
@@ -617,11 +736,13 @@ async function main() {
       user: demoUser,
       confirm: true,
       latestMarketPrice: 2704,
+      tickerAllOptions: mockOpts,
     });
     assert.equal(confirmedClose.ok, true);
     assert.equal(confirmedClose.closedCount, 1);
     assert.equal(demoUser.tradeLog[0].status, 'CLOSED');
     assert.equal(demoUser.tradeLog[0].exitPrice, 2704);
+    assert.equal(demoUser.balance, 1007.76);
   });
 
   // 8. Hard Risk Gate inside Gemini Approver (cannot be overridden by AI)
@@ -1400,7 +1521,8 @@ async function main() {
       conditions: [],
     };
 
-    // a) Live account unlocked passes validateExecutionGate cleanly without fabricated fills
+    // a) Phase 1 Demo-Only Safety Lock blocks Live execution unless allowLiveExecution=true,
+    // and without TickerAll credentials any unlocked gate reports EXECUTION_UNAVAILABLE (never simulated fills)
     const liveWeltradeUser = createMockUser({
       accountType: 'Live',
       brokerName: 'Weltrade',
@@ -1429,7 +1551,7 @@ async function main() {
     assert.equal(hasWrongBrokerSetup(liveWeltradeUser.brokerSetup), false);
     assert.equal(isBrokerSetupComplete(liveWeltradeUser.brokerSetup), true);
 
-    const liveGate = validateExecutionGate({
+    const phase1BlockedLiveGate = validateExecutionGate({
       user: liveWeltradeUser,
       signal: sampleSignal,
       latestMarketPrice: 2700.1,
@@ -1437,7 +1559,19 @@ async function main() {
       isWeekend: false,
       nowMs: BASE_MONDAY_UTC_MS + 2000,
     });
-    assert.equal(liveGate.allowed, true);
+    assert.equal(phase1BlockedLiveGate.allowed, false);
+    assert.match(phase1BlockedLiveGate.reason ?? '', /Demo-Only Safety Lock/);
+
+    const liveGateUnlockedOpt = validateExecutionGate({
+      user: liveWeltradeUser,
+      signal: sampleSignal,
+      latestMarketPrice: 2700.1,
+      feedConnected: true,
+      isWeekend: false,
+      nowMs: BASE_MONDAY_UTC_MS + 2000,
+      tickerAllOptions: { allowLiveExecution: true },
+    });
+    assert.equal(liveGateUnlockedOpt.allowed, true);
 
     const liveOrder = await executeTradeViaTickerAllAdapter({
       user: liveWeltradeUser,
@@ -1446,11 +1580,12 @@ async function main() {
       feedConnected: true,
       isWeekend: false,
       nowMs: BASE_MONDAY_UTC_MS + 2000,
+      tickerAllOptions: { allowLiveExecution: true, apiKey: '' },
     });
     assert.equal(
       liveOrder.status,
       'EXECUTION_UNAVAILABLE',
-      'Live accounts without a connected brokerBridgeUrl must honestly report EXECUTION_UNAVAILABLE rather than simulating a live fill'
+      'Missing TickerAll credentials must honestly report EXECUTION_UNAVAILABLE rather than simulating a fill'
     );
 
     // b) Exness Raw/ECN & XM Cent USD accepted, while MT4/cTrader & ZMW/EUR remain rejected
