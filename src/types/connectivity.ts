@@ -1248,6 +1248,8 @@ export interface MasterConfigSyncBundle {
 // =========================================================================
 
 export type CentralSignalStatus =
+  | 'ANALYSING'
+  | 'PENDING'
   | 'NEW'
   | 'ACTIVE'
   | 'ENTRY_REACHED'
@@ -1255,8 +1257,10 @@ export type CentralSignalStatus =
   | 'TP2_HIT'
   | 'TP3_HIT'
   | 'STOP_LOSS_HIT'
+  | 'INVALIDATED'
   | 'EXPIRED'
-  | 'CANCELLED';
+  | 'CANCELLED'
+  | 'REVIEW_REQUIRED';
 
 export type CentralNotificationType =
   | 'NEW_BUY'
@@ -1266,9 +1270,95 @@ export type CentralNotificationType =
   | 'TP2_HIT'
   | 'TP3_HIT'
   | 'STOP_LOSS_HIT'
+  | 'INVALIDATED'
   | 'EXPIRED'
   | 'CANCELLED'
+  | 'REVIEW_REQUIRED'
   | 'ADMIN_ANNOUNCEMENT';
+
+export type SignalDeliveryEventKey =
+  | 'CREATED'
+  | 'ENTRY_REACHED'
+  | 'TP1_HIT'
+  | 'TP2_HIT'
+  | 'TP3_HIT'
+  | 'STOP_LOSS_HIT'
+  | 'INVALIDATED'
+  | 'CANCELLED'
+  | 'EXPIRED'
+  | 'REVIEW_REQUIRED'
+  | 'CORRECTED';
+
+export type DeliveryChannelStatus =
+  | 'IDLE'
+  | 'PENDING'
+  | 'SENT'
+  | 'RETRYING'
+  | 'FAILED'
+  | 'DISABLED'
+  | 'UNCONFIGURED';
+
+export interface PendingDeliveryEvent {
+  eventKey: SignalDeliveryEventKey;
+  note?: string;
+  enqueuedAt: string;
+}
+
+export interface ChannelDeliveryState {
+  status: DeliveryChannelStatus;
+  attempts: number;
+  maxAttempts: number;
+  nextRetryAt: string | null;
+  lastAttemptAt: string | null;
+  lastSentAt: string | null;
+  lastError: string | null;
+  messageId: string | null;
+  deliveredEvents: SignalDeliveryEventKey[];
+  pendingEvents: PendingDeliveryEvent[];
+  lastEventRecipients?: number | null;
+  lastEventFailures?: number | null;
+}
+
+export interface SignalAuditEntry {
+  id: string;
+  timestampUtc: string;
+  lusakaTime: string;
+  actor: string;
+  action: 'CREATED' | 'PUBLISHED' | 'CORRECTED' | 'CANCELLED' | 'INVALIDATED' | 'REPUBLISH_TELEGRAM' | 'RETRY_PUSH' | 'REVIEW_FLAGGED';
+  reason: string;
+  before?: Record<string, unknown> | null;
+  after?: Record<string, unknown> | null;
+}
+
+export interface TelegramChannelPublicConfig {
+  hasBotToken: boolean;
+  botTokenLast4: string;
+  botTokenSource: 'ADMIN' | 'ENV' | 'NONE';
+  channelId: string;
+  channelSource: 'ADMIN' | 'ENV' | 'NONE';
+  enabled: boolean;
+  connectionStatus: 'CONNECTED' | 'DISCONNECTED' | 'UNCONFIGURED' | 'ERROR';
+  botUsername: string | null;
+  channelTitle: string | null;
+  lastPublishedAt: string | null;
+  lastError: string | null;
+  lastTestAt: string | null;
+  lastTestStatus: 'OK' | 'ERROR' | null;
+  setupChecklist: string[];
+}
+
+export interface SignalDeliveryLogEntry {
+  id: string;
+  timestampUtc: string;
+  lusakaTime: string;
+  channel: 'TELEGRAM';
+  signalId: string | null;
+  eventKey: SignalDeliveryEventKey | 'TEST';
+  status: 'SENT' | 'RETRYING' | 'FAILED' | 'SKIPPED' | 'UNCONFIGURED';
+  attempt: number;
+  detail: string;
+  error: string | null;
+}
 
 export interface CentralSignalStatusEvent {
   status: CentralSignalStatus;
@@ -1547,8 +1637,11 @@ export interface CentralSignalRecord {
   tp2HitAt: string | null;
   tp3HitAt: string | null;
   slHitAt: string | null;
-  closedOutcome: 'WIN_TP1' | 'WIN_TP2' | 'WIN_TP3' | 'LOSS_SL' | 'EXPIRED' | 'CANCELLED' | 'OPEN' | null;
+  closedOutcome: 'WIN_TP1' | 'WIN_TP2' | 'WIN_TP3' | 'LOSS_SL' | 'EXPIRED' | 'CANCELLED' | 'INVALIDATED' | 'OPEN' | null;
   achievedR: number | null;
+  reviewReason?: string | null;
+  telegramDelivery?: ChannelDeliveryState;
+  auditLog?: SignalAuditEntry[];
 }
 
 export interface CentralNotificationRecord {

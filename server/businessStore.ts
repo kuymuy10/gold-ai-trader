@@ -27,6 +27,7 @@ import type {
   MoMoConfig,
   PlanPricing,
   RiskEventRecord,
+  SignalDeliveryLogEntry,
   SignalHistoryEntry,
   SignalSourceMode,
   StrategySettings,
@@ -38,6 +39,35 @@ import type {
   UserStatus,
   UserSyncBundle,
 } from '../src/types/connectivity.ts';
+
+export interface StoredTelegramChannelConfig {
+  botTokenEnc: string;
+  botTokenLast4: string;
+  channelId: string;
+  enabled: boolean;
+  enabledExplicit?: boolean;
+  botUsername: string | null;
+  channelTitle: string | null;
+  lastPublishedAt: string | null;
+  lastError: string | null;
+  lastTestAt: string | null;
+  lastTestStatus: 'OK' | 'ERROR' | null;
+}
+
+export function createEmptyTelegramChannelConfig(): StoredTelegramChannelConfig {
+  return {
+    botTokenEnc: '',
+    botTokenLast4: '',
+    channelId: '',
+    enabled: false,
+    botUsername: null,
+    channelTitle: null,
+    lastPublishedAt: null,
+    lastError: null,
+    lastTestAt: null,
+    lastTestStatus: null,
+  };
+}
 
 export interface StoredTelegramConfig {
   apiId: string;
@@ -403,6 +433,8 @@ export interface BusinessStoreData {
   centralNotifications?: CentralNotificationRecord[];
   centralSignalConfig?: CentralSignalConfig;
   lastCentralAnalysis?: CentralMarketAnalysisSnapshot | null;
+  telegramChannel?: StoredTelegramChannelConfig;
+  signalDeliveryLogs?: SignalDeliveryLogEntry[];
 }
 
 const DEFAULT_PLANS: PlanPricing = {
@@ -456,6 +488,8 @@ function createInitialStore(): BusinessStoreData {
     centralNotifications: [],
     centralSignalConfig: createDefaultCentralSignalConfig(),
     lastCentralAnalysis: null,
+    telegramChannel: createEmptyTelegramChannelConfig(),
+    signalDeliveryLogs: [],
   };
 }
 
@@ -566,6 +600,11 @@ function loadStoreFromDisk(): BusinessStoreData {
           }
         : createDefaultCentralSignalConfig(),
       lastCentralAnalysis: parsed.lastCentralAnalysis ?? null,
+      telegramChannel: {
+        ...createEmptyTelegramChannelConfig(),
+        ...(parsed.telegramChannel || {}),
+      },
+      signalDeliveryLogs: Array.isArray(parsed.signalDeliveryLogs) ? parsed.signalDeliveryLogs.slice(0, 300) : [],
     };
     const origUserCount = merged.users.length;
     const origPaymentCount = merged.payments.length;
@@ -857,6 +896,35 @@ export function getCentralStoreSlice() {
       storeData.lastCentralAnalysis = val;
     },
   };
+}
+
+export function getTelegramChannelStore(): StoredTelegramChannelConfig {
+  if (!storeData.telegramChannel) {
+    storeData.telegramChannel = createEmptyTelegramChannelConfig();
+  }
+  return storeData.telegramChannel;
+}
+
+export function getSignalDeliveryLogsStore(): SignalDeliveryLogEntry[] {
+  if (!Array.isArray(storeData.signalDeliveryLogs)) {
+    storeData.signalDeliveryLogs = [];
+  }
+  return storeData.signalDeliveryLogs;
+}
+
+export function appendSignalDeliveryLog(entry: Omit<SignalDeliveryLogEntry, 'id' | 'timestampUtc' | 'lusakaTime'>, nowMs = Date.now()): SignalDeliveryLogEntry {
+  const logs = getSignalDeliveryLogsStore();
+  const clk = getLusakaClock(nowMs);
+  const full: SignalDeliveryLogEntry = {
+    id: `dlog-${nowMs}-${Math.random().toString(36).slice(2, 7)}`,
+    timestampUtc: new Date(nowMs).toISOString(),
+    lusakaTime: clk.timeLusaka,
+    ...entry,
+  };
+  logs.unshift(full);
+  if (logs.length > 300) logs.length = 300;
+  scheduleStoreSave();
+  return full;
 }
 
 export function getAdminSpreadPolicy(): AdminSpreadPolicy {

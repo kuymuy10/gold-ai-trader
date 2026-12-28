@@ -11,9 +11,15 @@ import type {
   DaySessionLevels,
   M15Candle,
   SessionPhase,
+  SignalDeliveryEventKey,
   StrategySettings,
   SymbolSpecification,
 } from '../src/types/connectivity.ts';
+import {
+  appendSignalAudit,
+  createEmptyChannelDeliveryState,
+  enqueueSignalDeliveryEvent,
+} from './signalDispatcher.ts';
 import {
   buildComprehensiveMarketAnalysis,
   buildConfidenceBreakdown,
@@ -63,10 +69,17 @@ export function createCentralNotification(params: {
   };
 }
 
+export interface SignalTransitionEvent {
+  signal: CentralSignalRecord;
+  eventKey: SignalDeliveryEventKey;
+  note: string;
+}
+
 export function isSignalOpenForMonitoring(sig: CentralSignalRecord): boolean {
   if (!sig.published) return false;
   if (sig.direction !== 'BUY' && sig.direction !== 'SELL') return false;
   return (
+    sig.status === 'PENDING' ||
     sig.status === 'NEW' ||
     sig.status === 'ACTIVE' ||
     sig.status === 'ENTRY_REACHED' ||
@@ -86,11 +99,16 @@ export function monitorCentralSignalsWithLivePrice(params: {
   feedConnected: boolean;
   instrument?: string;
   nowMs?: number;
-}): { changed: boolean; emittedNotifications: CentralNotificationRecord[] } {
+}): {
+  changed: boolean;
+  emittedNotifications: CentralNotificationRecord[];
+  transitionEvents: SignalTransitionEvent[];
+} {
   const { signals, notifications, livePrice, feedConnected, nowMs = Date.now() } = params;
   const clk = getLusakaClock(nowMs);
   const nowIso = new Date(nowMs).toISOString();
   const emitted: CentralNotificationRecord[] = [];
+  const transitionEvents: SignalTransitionEvent[] = [];
   let changed = false;
 
   const hasValidFeed =
@@ -139,6 +157,21 @@ export function monitorCentralSignalsWithLivePrice(params: {
         });
         notifications.unshift(n);
         emitted.push(n);
+        const eventKeyMap: Partial<Record<CentralSignalStatus, SignalDeliveryEventKey>> = {
+          ENTRY_REACHED: 'ENTRY_REACHED',
+          TP1_HIT: 'TP1_HIT',
+          TP2_HIT: 'TP2_HIT',
+          TP3_HIT: 'TP3_HIT',
+          STOP_LOSS_HIT: 'STOP_LOSS_HIT',
+          INVALIDATED: 'INVALIDATED',
+          EXPIRED: 'EXPIRED',
+          CANCELLED: 'CANCELLED',
+          REVIEW_REQUIRED: 'REVIEW_REQUIRED',
+        };
+        const evtKey = eventKeyMap[nextStatus];
+        if (evtKey) {
+          transitionEvents.push({ signal: sig, eventKey: evtKey, note });
+        }
       }
     };
 
@@ -166,6 +199,7 @@ export function monitorCentralSignalsWithLivePrice(params: {
     // Do NOT simulate or infer TP/SL hits when TickerAll price feed is offline
     if (!hasValidFeed || livePrice === null) continue;
 
+    const prevMonitoredPrice = sig.lastMonitoredPrice;
     sig.lastMonitoredPrice = round2(livePrice);
     sig.lastMonitoredAt = nowIso;
 
@@ -204,10 +238,41 @@ export function monitorCentralSignalsWithLivePrice(params: {
       continue;
     }
 
-    // Check Stop Loss hit (only after entry reached, or if price breaks SL directly)
+    // Check Stop Loss hit (and guard against extreme/ambiguous price jumps spanning SL & TP)
     const slHit =
       sig.stopLoss !== null &&
       (isBuy ? livePrice <= sig.stopLoss : livePrice >= sig.stopLoss);
+
+    const tpCrossedSameJump =
+      typeof prevMonitoredPrice === 'number' &&
+      Number.isFinite(prevMonitoredPrice) &&
+      sig.stopLoss !== null &&
+      sig.tp1 !== null &&
+      !sig.tp1HitAt &&
+      ((isBuy &&
+        ((prevMonitoredPrice >= sig.tp1 && livePrice <= sig.stopLoss) ||
+          (prevMonitoredPrice <= sig.stopLoss && livePrice >= sig.tp1))) ||
+        (!isBuy &&
+          ((prevMonitoredPrice <= sig.tp1 && livePrice >= sig.stopLoss) ||
+            (prevMonitoredPrice >= sig.stopLoss && livePrice <= sig.tp1))));
+
+    if (tpCrossedSameJump) {
+      sig.reviewReason = `Ambiguous price jump from $${prevMonitoredPrice.toFixed(2)} to $${livePrice.toFixed(2)} spanned both SL and TP1. Flagged for admin review.`;
+      appendSignalAudit(sig, {
+        actor: 'System',
+        action: 'REVIEW_FLAGGED',
+        reason: sig.reviewReason,
+      }, nowMs);
+      pushStatus(
+        'REVIEW_REQUIRED',
+        livePrice,
+        sig.reviewReason,
+        'REVIEW_REQUIRED',
+        `${sig.instrument} Signal Needs Review`,
+        'WARNING'
+      );
+      continue;
+    }
 
     if (slHit) {
       if (sig.tp2HitAt) {
@@ -305,7 +370,7 @@ export function monitorCentralSignalsWithLivePrice(params: {
   if (notifications.length > MAX_CENTRAL_NOTIFICATIONS) {
     notifications.length = MAX_CENTRAL_NOTIFICATIONS;
   }
-  return { changed, emittedNotifications: emitted };
+  return { changed, emittedNotifications: emitted, transitionEvents };
 }
 
 /**
@@ -597,7 +662,18 @@ export async function evaluateCentralSignalOnce(params: {
     slHitAt: null,
     closedOutcome: 'OPEN',
     achievedR: null,
+    reviewReason: null,
+    telegramDelivery: createEmptyChannelDeliveryState(),
+    auditLog: [],
   };
+
+  appendSignalAudit(newSig, {
+    actor: 'System',
+    action: published ? 'PUBLISHED' : 'CREATED',
+    reason: published
+      ? 'Signal automatically generated and published by central strategy engine.'
+      : 'Signal generated as draft (auto-publish disabled).',
+  }, nowMs);
 
   slice.centralSignals.unshift(newSig);
   if (slice.centralSignals.length > MAX_CENTRAL_SIGNALS) {
@@ -606,6 +682,7 @@ export async function evaluateCentralSignalOnce(params: {
 
   let emittedNotification: CentralNotificationRecord | null = null;
   if (published) {
+    enqueueSignalDeliveryEvent(newSig, 'CREATED', newSig.rationale, nowMs);
     emittedNotification = createCentralNotification({
       type: finalAction === 'BUY' ? 'NEW_BUY' : 'NEW_SELL',
       signalId: newSig.id,

@@ -14,6 +14,7 @@ import {
   Radio,
   RefreshCw,
   UserCircle,
+  WifiOff,
   X,
 } from 'lucide-react';
 import type { User as FirebaseUser } from 'firebase/auth';
@@ -46,6 +47,7 @@ import { CentralPerformanceView } from './components/CentralPerformanceView';
 import { NotificationsView } from './components/NotificationsView';
 import { AccountSubscriptionView } from './components/AccountSubscriptionView';
 import { saveM15Candles, loadSavedM15Candles } from './utils/strategyStorage';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
 
 type NavTab =
   | 'dashboard'
@@ -76,10 +78,30 @@ const NAV_ITEMS: Array<{
 const MOBILE_BOTTOM_TABS: NavTab[] = ['dashboard', 'signals', 'smc', 'history', 'account'];
 
 export default function App() {
+  const isOnline = useOnlineStatus();
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() =>
     window.location.pathname.startsWith('/admin')
   );
-  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<NavTab>(() => {
+    const tabParam = new URLSearchParams(window.location.search).get('tab');
+    const validTabs: NavTab[] = [
+      'dashboard',
+      'signals',
+      'smc',
+      'market',
+      'history',
+      'performance',
+      'notifications',
+      'account',
+    ];
+    return tabParam && validTabs.includes(tabParam as NavTab)
+      ? (tabParam as NavTab)
+      : 'dashboard';
+  });
+  const [selectedSignalId, setSelectedSignalId] = useState<string | null>(() => {
+    const id = new URLSearchParams(window.location.search).get('signalId');
+    return id ? id.trim() : null;
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [authChecked, setAuthChecked] = useState(false);
@@ -116,8 +138,20 @@ export default function App() {
   const [changePinSuccess, setChangePinSuccess] = useState<string | null>(null);
 
   useEffect(() => {
+    if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+      void navigator.serviceWorker.register('/firebase-messaging-sw.js', { scope: '/' }).catch(() => undefined);
+    }
     const onPopState = () => {
       setIsAdminRoute(window.location.pathname.startsWith('/admin'));
+      const params = new URLSearchParams(window.location.search);
+      const tabParam = params.get('tab');
+      if (
+        tabParam &&
+        ['dashboard', 'signals', 'smc', 'market', 'history', 'performance', 'notifications', 'account'].includes(tabParam)
+      ) {
+        setActiveTab(tabParam as NavTab);
+      }
+      setSelectedSignalId(params.get('signalId')?.trim() || null);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -562,6 +596,9 @@ export default function App() {
 
   const handleSelectTab = (tab: NavTab) => {
     setActiveTab(tab);
+    if (tab !== 'signals' && tab !== 'dashboard') {
+      setSelectedSignalId(null);
+    }
     setMobileMenuOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -753,6 +790,13 @@ export default function App() {
 
         {/* Scrollable Workspace */}
         <main className="flex-1 w-full max-w-[1380px] mx-auto px-3 sm:px-6 py-5 pb-24 lg:pb-8 overflow-x-hidden">
+          {!isOnline && (
+            <div className="mb-4 px-4 py-2.5 rounded-lg border border-amber-500/35 bg-amber-950/25 text-xs text-amber-200 flex items-center gap-2">
+              <WifiOff className="w-4 h-4 shrink-0" />
+              <span>You are offline. Showing cached data until your internet connection returns.</span>
+            </div>
+          )}
+
           {loadError && (
             <div className="mb-4 px-4 py-3 rounded-lg border border-rose-500/35 bg-rose-950/25 text-xs text-rose-200 flex flex-wrap items-center justify-between gap-2">
               <span>{loadError}</span>
@@ -775,6 +819,7 @@ export default function App() {
               analysis={centralAnalysis ?? centralPayload?.analysis ?? null}
               performance={centralPerformance}
               livePrice={livePrice}
+              selectedSignalId={selectedSignalId}
               onNavigate={handleSelectTab}
               onRefresh={() => void refreshAll()}
               isRefreshing={isRefreshing}
@@ -848,6 +893,7 @@ export default function App() {
                 setChangePinSuccess(null);
               }}
               onLinkGoogle={() => void handleLinkGoogle()}
+              onOpenNotifications={() => handleSelectTab('notifications')}
               onLogout={() => void handleLogout()}
             />
           )}

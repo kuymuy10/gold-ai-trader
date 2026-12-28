@@ -58,6 +58,21 @@ import type {
   CentralSignalsPayload,
 } from './src/types/connectivity.ts';
 import {
+  getTelegramChannelPublicStatus,
+  runFullTelegramConnectionTest,
+  sendTelegramTestMessage,
+  testTelegramBotConnection,
+  updateTelegramChannelConfig,
+} from './server/telegramChannelPublisher.ts';
+import {
+  appendSignalAudit,
+  applySignalCorrection,
+  enqueueSignalDeliveryEvent,
+  processSignalDeliveryQueues,
+  triggerRepublishTelegram,
+  triggerRetryFailedTelegramQueue,
+} from './server/signalDispatcher.ts';
+import {
   extractBarsFromTickerAllPayload,
   fetchRealTickerAllHistoricalCandles,
   getLatestClosedCandleTimeMs,
@@ -68,6 +83,7 @@ import {
 } from './server/tickerAllHistory.ts';
 import {
   ADMIN_COOKIE_NAME,
+  appendSignalDeliveryLog,
   applyMasterConfigSyncBundle,
   applyPublicConfigHydration,
   buildDefaultUserSettings,
@@ -86,6 +102,7 @@ import {
   getAdminTickerAllKey,
   getAuthenticatedUser,
   getCentralStoreSlice,
+  getSignalDeliveryLogsStore,
   getStore,
   getUserSessionMeta,
   hashPassword,
@@ -6320,6 +6337,10 @@ async function startServer() {
       nowMs,
     });
 
+    for (const evt of monRes.transitionEvents) {
+      enqueueSignalDeliveryEvent(evt.signal, evt.eventKey, evt.note, nowMs);
+    }
+
     const evalRes = await evaluateCentralSignalOnce({
       slice,
       h1Candles,
@@ -6340,6 +6361,11 @@ async function startServer() {
     if (monRes.changed || evalRes.changed || evalRes.createdSignal) {
       saveStoreNow();
       broadcastSse('status');
+    }
+    if (monRes.transitionEvents.length > 0 || evalRes.createdSignal) {
+      void processSignalDeliveryQueues().catch((err) => {
+        console.error('[Signal delivery queue error]', err);
+      });
     }
     return { monitoring, ...evalRes, monChanged: monRes.changed };
   };
@@ -6460,6 +6486,8 @@ async function startServer() {
       notifications: slice.centralNotifications.slice(0, 100),
       performance: computeCentralPerformanceStats(slice.centralSignals),
       analysis: slice.lastCentralAnalysis,
+      telegramChannel: getTelegramChannelPublicStatus(),
+      deliveryLogs: getSignalDeliveryLogsStore().slice(0, 80),
     });
   });
 
@@ -6516,10 +6544,28 @@ async function startServer() {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
-    const useAi = Boolean((req.body as { useGeminiAi?: boolean })?.useGeminiAi);
+    const body = (req.body || {}) as { useGeminiAi?: boolean; useGemini?: boolean };
+    const useAi =
+      typeof body.useGeminiAi === 'boolean'
+        ? body.useGeminiAi
+        : Boolean(body.useGemini);
     const out = await runCentralEvaluationCycle(useAi);
+    const outcome = out.createdSignal
+      ? `SIGNAL_CREATED (${out.createdSignal.direction} ${out.createdSignal.instrument})`
+      : !out.monitoring.feedConnected
+        ? 'FEED_OFFLINE'
+        : 'NO_SETUP';
+    const reason = out.createdSignal
+      ? `${out.createdSignal.direction} signal generated at $${out.createdSignal.entryPrice?.toFixed(2) ?? '—'}${out.createdSignal.published ? ' and queued for Telegram.' : ' (saved as draft).'}`
+      : !out.monitoring.feedConnected
+        ? out.monitoring.statusMessage
+        : out.analysis?.finalVerdict?.headline ||
+          out.analysis?.unavailableReason ||
+          'No confirmed BUY/SELL setup met all strategy rules.';
     res.json({
       ok: true,
+      outcome,
+      reason,
       createdSignal: out.createdSignal,
       analysis: out.analysis,
       monitoring: out.monitoring,
@@ -6538,6 +6584,12 @@ async function startServer() {
       return;
     }
     sig.published = true;
+    appendSignalAudit(sig, {
+      actor: 'Admin',
+      action: 'PUBLISHED',
+      reason: 'Manually published by administrator.',
+    });
+    enqueueSignalDeliveryEvent(sig, 'CREATED', sig.rationale);
     const notif = createCentralNotification({
       type: sig.direction === 'SELL' ? 'NEW_SELL' : 'NEW_BUY',
       signalId: sig.id,
@@ -6549,6 +6601,9 @@ async function startServer() {
     slice.centralNotifications.unshift(notif);
     saveStoreNow();
     broadcastSse('status');
+    void processSignalDeliveryQueues().catch((err) => {
+      console.error('[Publish dispatch error]', err);
+    });
     res.json({ ok: true, signal: sig });
   });
 
@@ -6570,6 +6625,7 @@ async function startServer() {
         : 'Cancelled by Administrator.';
     const nowIso = new Date().toISOString();
     const clk = getLusakaClock();
+    const prevStatus = sig.status;
     sig.status = 'CANCELLED';
     sig.closedOutcome = 'CANCELLED';
     sig.invalidationReason = reason;
@@ -6580,6 +6636,14 @@ async function startServer() {
       price: buildCentralMonitoringForResponse().lastTickPrice,
       note: reason,
     });
+    appendSignalAudit(sig, {
+      actor: 'Admin',
+      action: 'CANCELLED',
+      reason,
+      before: { status: prevStatus },
+      after: { status: 'CANCELLED' },
+    });
+    enqueueSignalDeliveryEvent(sig, 'CANCELLED', reason);
     const notif = createCentralNotification({
       type: 'CANCELLED',
       signalId: sig.id,
@@ -6591,7 +6655,189 @@ async function startServer() {
     slice.centralNotifications.unshift(notif);
     saveStoreNow();
     broadcastSse('status');
+    void processSignalDeliveryQueues().catch((err) => {
+      console.error('[Cancel dispatch error]', err);
+    });
     res.json({ ok: true, signal: sig });
+  });
+
+  app.post('/api/admin/signals/:id/correct', (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    const slice = getCentralStoreSlice();
+    const sig = slice.centralSignals.find((s) => s.id === req.params.id);
+    if (!sig) {
+      res.status(404).json({ ok: false, error: 'Signal not found' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      reason?: string;
+      entryPrice?: number | null;
+      entryZoneMin?: number | null;
+      entryZoneMax?: number | null;
+      stopLoss?: number | null;
+      tp1?: number | null;
+      tp2?: number | null;
+      tp3?: number | null;
+      rationale?: string;
+      invalidationReason?: string | null;
+    };
+    const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+    if (!reason) {
+      res.status(400).json({ ok: false, error: 'A correction reason is required for the audit log.' });
+      return;
+    }
+    const optPrice = (v: unknown): number | null | undefined => {
+      if (v === undefined) return undefined;
+      if (v === null || v === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? round2(n) : undefined;
+    };
+    applySignalCorrection(
+      sig,
+      {
+        entryPrice: optPrice(body.entryPrice),
+        entryZoneMin: optPrice(body.entryZoneMin),
+        entryZoneMax: optPrice(body.entryZoneMax),
+        stopLoss: optPrice(body.stopLoss),
+        tp1: optPrice(body.tp1),
+        tp2: optPrice(body.tp2),
+        tp3: optPrice(body.tp3),
+        rationale: typeof body.rationale === 'string' ? body.rationale : undefined,
+        invalidationReason:
+          body.invalidationReason === null || typeof body.invalidationReason === 'string'
+            ? body.invalidationReason
+            : undefined,
+      },
+      reason,
+      'Admin'
+    );
+    saveStoreNow();
+    broadcastSse('status');
+    void processSignalDeliveryQueues().catch((err) => {
+      console.error('[Correction dispatch error]', err);
+    });
+    res.json({ ok: true, signal: sig });
+  });
+
+  app.post('/api/admin/signals/:id/republish-telegram', async (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    const slice = getCentralStoreSlice();
+    const sig = slice.centralSignals.find((s) => s.id === req.params.id);
+    if (!sig) {
+      res.status(404).json({ ok: false, error: 'Signal not found' });
+      return;
+    }
+    if (!sig.published) {
+      res.status(400).json({ ok: false, error: 'Publish the signal before sending it to Telegram.' });
+      return;
+    }
+    triggerRepublishTelegram(sig, 'Admin');
+    saveStoreNow();
+    await processSignalDeliveryQueues();
+    res.json({ ok: true, signal: sig });
+  });
+
+  app.post('/api/admin/telegram-channel/retry-failed', async (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    const slice = getCentralStoreSlice();
+    const queued = triggerRetryFailedTelegramQueue(slice.centralSignals, 'Admin');
+    if (queued > 0) saveStoreNow();
+    const dispatchResult = await processSignalDeliveryQueues();
+    res.json({
+      ok: true,
+      queued,
+      ...dispatchResult,
+      config: getTelegramChannelPublicStatus(),
+    });
+  });
+
+  // --- ADMIN TELEGRAM SIGNALS CHANNEL PUBLISHER ROUTES ---
+  app.get('/api/admin/telegram-channel/config', (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    res.json({ ok: true, config: getTelegramChannelPublicStatus() });
+  });
+
+  app.put('/api/admin/telegram-channel/config', (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      botToken?: string;
+      clearBotToken?: boolean;
+      channelId?: string;
+      enabled?: boolean;
+    };
+    const updated = updateTelegramChannelConfig({
+      botToken: typeof body.botToken === 'string' ? body.botToken : undefined,
+      clearBotToken: Boolean(body.clearBotToken),
+      channelId: typeof body.channelId === 'string' ? body.channelId : undefined,
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+    });
+    res.json({ ok: true, config: updated });
+  });
+
+  app.post('/api/admin/telegram-channel/test-connection', async (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    const result = await testTelegramBotConnection();
+    res.status(result.ok ? 200 : 400).json({ ...result, config: getTelegramChannelPublicStatus() });
+  });
+
+  app.post('/api/admin/telegram-channel/test-message', async (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    const result = await sendTelegramTestMessage();
+    res.status(result.ok ? 200 : 400).json({ ...result, config: getTelegramChannelPublicStatus() });
+  });
+
+  app.post('/api/admin/telegram-channel/test-full', async (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    const result = await runFullTelegramConnectionTest();
+    appendSignalDeliveryLog({
+      channel: 'TELEGRAM',
+      signalId: 'CONNECTION_TEST',
+      eventKey: 'CREATED',
+      status: result.ok && result.messageDelivered ? 'SENT' : (!result.botTokenConfigured || !result.channelIdConfigured) ? 'UNCONFIGURED' : 'FAILED',
+      attempt: 1,
+      detail:
+        result.ok && result.messageDelivered
+          ? `Verified test message delivered to ${result.channelTitle ?? 'channel'} (msg #${result.messageId}).`
+          : 'Telegram connection test did not confirm delivery.',
+      error: result.error,
+    });
+    saveStoreNow();
+    res.status(result.ok && result.messageDelivered ? 200 : 400).json({
+      ...result,
+      config: getTelegramChannelPublicStatus(),
+    });
+  });
+
+  app.get('/api/admin/signals/delivery-logs', (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    res.json({ ok: true, logs: getSignalDeliveryLogsStore().slice(0, 200) });
   });
 
   app.post('/api/admin/signals/broadcast-notification', (req: Request, res: Response) => {
@@ -7283,15 +7529,18 @@ async function startServer() {
 
   const httpServer = http.createServer(app);
 
+  let viteServer: { close: () => Promise<void> } | null = null;
   if (IS_DEV_MODE) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
       },
       appType: 'spa',
     });
+    viteServer = vite;
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
@@ -7330,6 +7579,7 @@ async function startServer() {
     });
     void resumeTelegramListenersOnBoot();
     let lastBridgeSyncCycleMs = 0;
+    let lastM5EvalBucket = '';
     proxyMarketState.clockTimer = setInterval(() => {
       try {
         const nowMs = Date.now();
@@ -7386,15 +7636,24 @@ async function startServer() {
           instrument: centralSlice.centralSignalConfig.instruments[0] || 'XAUUSD',
           nowMs,
         });
+        for (const evt of centralMonRes.transitionEvents) {
+          enqueueSignalDeliveryEvent(evt.signal, evt.eventKey, evt.note, nowMs);
+        }
         if (centralMonRes.changed) {
           saveStoreNow();
           broadcastSse('status');
         }
 
+        // Process pending/retry Telegram channel queue independently every cycle
+        void processSignalDeliveryQueues({ nowMs }).catch((err) => {
+          console.error('[Signal delivery worker error]', err);
+        });
+
         const m5EvalBucket = `${clock.dateLusaka}-${Math.floor(clock.minutes / 5)}`;
-        if (nowMs - lastBridgeSyncCycleMs >= 20_000 || proxyMarketState.lastBroadcastKey !== m5EvalBucket) {
+        const isNewM5Bar = lastM5EvalBucket !== m5EvalBucket;
+        if (nowMs - lastBridgeSyncCycleMs >= 20_000 || isNewM5Bar) {
           lastBridgeSyncCycleMs = nowMs;
-          const isNewM5Bar = proxyMarketState.lastBroadcastKey !== m5EvalBucket;
+          lastM5EvalBucket = m5EvalBucket;
           const { h1Candles, m15Candles, m5Candles, m1Candles } = getCombinedCentralCandles();
           const phaseRes = determineSessionPhase(clock.minutes, centralSlice.centralSignalConfig.strategySettings, clock.isWeekend);
           void evaluateCentralSignalOnce({
@@ -7416,6 +7675,11 @@ async function startServer() {
             if (res.createdSignal || res.changed) {
               saveStoreNow();
               broadcastSse('status');
+            }
+            if (res.createdSignal) {
+              void processSignalDeliveryQueues().catch((err) => {
+                console.error('[New signal delivery error]', err);
+              });
             }
           }).catch((err) => {
             console.error('[Central Signal Engine cycle error]', err);
@@ -7454,6 +7718,9 @@ async function startServer() {
     sseClients.clear();
     saveHistoryCacheNow();
     saveStoreNow();
+    if (viteServer) {
+      void viteServer.close().catch(() => undefined);
+    }
     httpServer.close(() => {
       process.exit(0);
     });

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Gold AI Trader">
+  <rect width="512" height="512" rx="96" fill="#0B0F17" />
+  <rect x="28" y="28" width="456" height="456" rx="76" fill="none" stroke="#D4A853" stroke-width="10" stroke-opacity="0.45" />
+  <g transform="translate(88, 96)">
+    <polygon points="168,20 316,280 20,280" fill="none" stroke="#D4A853" stroke-width="26" stroke-linejoin="round" />
+    <path d="M110,218 L158,158 L196,192 L244,126" fill="none" stroke="#F8FAFC" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" />
+    <circle cx="244" cy="126" r="14" fill="#10B981" />
+  </g>
+</svg>

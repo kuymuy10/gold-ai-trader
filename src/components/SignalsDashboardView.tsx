@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -22,6 +22,7 @@ import type {
   CentralSignalRecord,
   CentralSignalStatus,
 } from '../types/connectivity';
+import { formatDualTimestamp } from '../utils/timeFormat';
 
 interface SignalsDashboardViewProps {
   mode: 'dashboard' | 'signals';
@@ -34,6 +35,7 @@ interface SignalsDashboardViewProps {
   onNavigate: (tab: 'signals' | 'smc' | 'market' | 'history' | 'performance' | 'notifications' | 'account') => void;
   onRefresh: () => void;
   isRefreshing: boolean;
+  selectedSignalId?: string | null;
 }
 
 function fmtPrice(value: number | null | undefined, digits = 2): string {
@@ -52,7 +54,8 @@ function getStatusTextClass(status: CentralSignalStatus): string {
   if (status === 'TP1_HIT' || status === 'TP2_HIT' || status === 'TP3_HIT') {
     return 'text-emerald-400';
   }
-  if (status === 'STOP_LOSS_HIT') return 'text-rose-400';
+  if (status === 'STOP_LOSS_HIT' || status === 'INVALIDATED') return 'text-rose-400';
+  if (status === 'REVIEW_REQUIRED') return 'text-amber-300';
   if (status === 'EXPIRED' || status === 'CANCELLED') return 'text-slate-400';
   if (status === 'ENTRY_REACHED' || status === 'ACTIVE') return 'text-[#D4A853]';
   return 'text-sky-300';
@@ -93,13 +96,23 @@ function SignalCard({
   signal,
   livePrice,
   defaultExpanded = true,
+  highlighted = false,
 }: {
   signal: CentralSignalRecord;
   livePrice: number | null;
   defaultExpanded?: boolean;
+  highlighted?: boolean;
 }) {
-  const [guideOpen, setGuideOpen] = useState(defaultExpanded);
+  const cardRef = useRef<HTMLElement | null>(null);
+  const [guideOpen, setGuideOpen] = useState(defaultExpanded || highlighted);
   const [calcOpen, setCalcOpen] = useState(false);
+
+  useEffect(() => {
+    if (highlighted) {
+      setGuideOpen(true);
+      cardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [highlighted]);
   const [glossaryOpen, setGlossaryOpen] = useState(false);
   const [accountBalanceInput, setAccountBalanceInput] = useState('500');
   const [riskPctInput, setRiskPctInput] = useState('1');
@@ -132,10 +145,19 @@ function SignalCard({
       ? riskUsd / (stopDistPrice * contractSize)
       : null;
 
-  const isExpiredOrCancelled = signal.status === 'EXPIRED' || signal.status === 'CANCELLED';
+  const isExpiredOrCancelled =
+    signal.status === 'EXPIRED' ||
+    signal.status === 'CANCELLED' ||
+    signal.status === 'INVALIDATED';
+  const isReviewRequired = signal.status === 'REVIEW_REQUIRED';
 
   return (
-    <article className={`border ${tone.border} bg-[#0E131D] rounded-lg overflow-hidden`}>
+    <article
+      ref={cardRef}
+      className={`border ${
+        highlighted ? 'border-[#D4A853] ring-1 ring-[#D4A853]/50' : tone.border
+      } bg-[#0E131D] rounded-lg overflow-hidden`}
+    >
       {/* Header strip */}
       <div className={`px-4 py-4 sm:px-6 ${tone.bg} border-b border-white/10`}>
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -145,7 +167,7 @@ function SignalCard({
               <span aria-hidden="true" className="text-slate-600">·</span>
               <span>{signal.timeframe}</span>
               <span aria-hidden="true" className="text-slate-600">·</span>
-              <span>{signal.lusakaDate} {signal.lusakaTime} CAT</span>
+              <span>{signal.generatedAt ? formatDualTimestamp(signal.generatedAt) : `${signal.lusakaDate} ${signal.lusakaTime} CAT`}</span>
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
               <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-sm font-bold tracking-wide ${tone.solid}`}>
@@ -173,6 +195,16 @@ function SignalCard({
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
               Do not enter this setup. Signal is {formatStatusLabel(signal.status)}. Wait for a fresh confirmed central signal.
+            </span>
+          </div>
+        )}
+
+        {isReviewRequired && (
+          <div className="mt-3 flex items-start gap-2 text-xs text-amber-200 bg-amber-500/15 border border-amber-400/35 rounded px-3 py-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-300" />
+            <span>
+              <strong>Needs Admin Review: </strong>
+              {signal.reviewReason || 'Price crossed multiple levels in the same tick. Outcome is held pending verification — do not assume win or loss.'}
             </span>
           </div>
         )}
@@ -459,6 +491,7 @@ export function SignalsDashboardView({
   onNavigate,
   onRefresh,
   isRefreshing,
+  selectedSignalId = null,
 }: SignalsDashboardViewProps) {
   const feedState = monitoring?.feedState ?? (monitoring?.feedConnected ? 'LIVE' : 'OFFLINE');
   const feedIsLive = feedState === 'LIVE';
@@ -598,7 +631,12 @@ export function SignalsDashboardView({
 
       {/* Main Signal Card or WAIT Verdict */}
       {latestActiveSignal ? (
-        <SignalCard signal={latestActiveSignal} livePrice={displayPrice} defaultExpanded={mode === 'signals'} />
+        <SignalCard
+          signal={latestActiveSignal}
+          livePrice={displayPrice}
+          defaultExpanded={mode === 'signals'}
+          highlighted={Boolean(selectedSignalId && latestActiveSignal.id === selectedSignalId)}
+        />
       ) : (
         <div className="bg-[#0E131D] border border-white/10 rounded-lg p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -643,6 +681,24 @@ export function SignalsDashboardView({
         </div>
       )}
 
+      {/* Selected signal notice when deep-linked ID is no longer in active list */}
+      {selectedSignalId &&
+        !activeSignals.some((s) => s.id === selectedSignalId) &&
+        latestActiveSignal?.id !== selectedSignalId && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-lg border border-[#D4A853]/35 bg-[#D4A853]/10 text-xs text-slate-200">
+            <span>
+              Signal <span className="font-mono text-[#E5B85C]">{selectedSignalId}</span> is already closed or archived.
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate('history')}
+              className="min-h-[36px] px-3 rounded border border-[#D4A853]/40 text-[#E5B85C] font-semibold"
+            >
+              View in History
+            </button>
+          </div>
+        )}
+
       {/* Additional Active Signals (if more than one) */}
       {activeSignals.length > 1 && (
         <section className="space-y-4">
@@ -653,11 +709,47 @@ export function SignalsDashboardView({
             {activeSignals
               .filter((s) => s.id !== latestActiveSignal?.id)
               .map((sig) => (
-                <SignalCard key={sig.id} signal={sig} livePrice={displayPrice} defaultExpanded={false} />
+                <SignalCard
+                  key={sig.id}
+                  signal={sig}
+                  livePrice={displayPrice}
+                  defaultExpanded={false}
+                  highlighted={Boolean(selectedSignalId && sig.id === selectedSignalId)}
+                />
               ))}
           </div>
         </section>
       )}
+
+      {/* Beginner-friendly Signal Status Guide */}
+      <section className="bg-[#0E131D] border border-white/10 rounded-lg p-4 sm:p-5 space-y-3">
+        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#D4A853]">
+          <Info className="w-4 h-4" />
+          Signal Status Guide
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+          <div>
+            <span className="font-mono font-semibold text-[#D4A853]">ACTIVE / ENTRY</span>
+            <p className="text-slate-400 mt-0.5">Live monitored setup. Enter manually only inside the entry zone.</p>
+          </div>
+          <div>
+            <span className="font-mono font-semibold text-sky-300">PENDING</span>
+            <p className="text-slate-400 mt-0.5">Detected setup awaiting final confirmation before entry.</p>
+          </div>
+          <div>
+            <span className="font-mono font-semibold text-emerald-400">COMPLETED (TP)</span>
+            <p className="text-slate-400 mt-0.5">Take Profit 1, 2, or 3 reached on verified TickerAll price.</p>
+          </div>
+          <div>
+            <span className="font-mono font-semibold text-rose-400">INVALIDATED / SL</span>
+            <p className="text-slate-400 mt-0.5">Setup invalidated, cancelled, or Stop Loss hit. Do not enter.</p>
+          </div>
+          <div>
+            <span className="font-mono font-semibold text-amber-300">NEEDS REVIEW</span>
+            <p className="text-slate-400 mt-0.5">Fast price jump spanned SL and TP; held for admin check.</p>
+          </div>
+        </div>
+      </section>
 
       {/* Quick Navigation Links (Dashboard mode) */}
       {mode === 'dashboard' && (

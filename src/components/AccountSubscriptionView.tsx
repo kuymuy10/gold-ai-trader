@@ -1,5 +1,6 @@
-import { Cloud, KeyRound, MessageCircle, ShieldCheck } from 'lucide-react';
+import { Bell, Cloud, KeyRound, MessageCircle, ShieldCheck } from 'lucide-react';
 import type { PublicBusinessConfig, UserPublicProfile } from '../types/connectivity';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AccountSubscriptionViewProps {
   user: UserPublicProfile;
@@ -7,6 +8,7 @@ interface AccountSubscriptionViewProps {
   firebaseEmail: string | null;
   onOpenChangePin: () => void;
   onLinkGoogle: () => void;
+  onOpenNotifications?: () => void;
   onLogout: () => void;
 }
 
@@ -16,6 +18,7 @@ export function AccountSubscriptionView({
   firebaseEmail,
   onOpenChangePin,
   onLinkGoogle,
+  onOpenNotifications,
   onLogout,
 }: AccountSubscriptionViewProps) {
   const whatsappNumber = (publicConfig?.momo.whatsappRenewNumber ?? '').replace(/\D/g, '');
@@ -114,6 +117,19 @@ export function AccountSubscriptionView({
           </h2>
 
           <div className="space-y-3">
+            <PWAInstallButton />
+
+            {onOpenNotifications && (
+              <button
+                type="button"
+                onClick={onOpenNotifications}
+                className="min-h-[44px] w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded border border-white/15 bg-white/[0.03] hover:bg-white/[0.07] text-xs font-medium text-slate-200 transition-colors"
+              >
+                <Bell className="w-4 h-4 text-[#D4A853]" />
+                View Signal Alerts &amp; Announcements
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onOpenChangePin}
