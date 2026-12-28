@@ -33,6 +33,7 @@ import type {
   UserSyncBundle,
 } from '../types/connectivity';
 import { TopNavBar, type TopNavSection } from './TopNavBar';
+import { AdminCentralSignalsPanel } from './AdminCentralSignalsPanel';
 import {
   auth,
   ensureAdminDocExists,
@@ -1055,6 +1056,8 @@ export function AdminDashboard({
             {notice}
           </div>
         )}
+
+        <AdminCentralSignalsPanel />
 
         {/* Firestore Cloud Persistence Bar */}
         <div

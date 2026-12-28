@@ -1,0 +1,527 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Ban,
+  CheckCircle2,
+  Megaphone,
+  Play,
+  Radio,
+  RefreshCw,
+  Save,
+  Send,
+} from 'lucide-react';
+import type {
+  CentralMonitoringState,
+  CentralNotificationRecord,
+  CentralPerformanceStats,
+  CentralSignalConfig,
+  CentralSignalRecord,
+} from '../types/connectivity';
+
+interface AdminSignalsResponse {
+  ok: boolean;
+  config: CentralSignalConfig;
+  monitoring: CentralMonitoringState;
+  performance: CentralPerformanceStats;
+  signals: CentralSignalRecord[];
+  notifications: CentralNotificationRecord[];
+}
+
+export function AdminCentralSignalsPanel() {
+  const [data, setData] = useState<AdminSignalsResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Editable config state
+  const [enabled, setEnabled] = useState(true);
+  const [autoPublish, setAutoPublish] = useState(true);
+  const [instrumentsText, setInstrumentsText] = useState('XAUUSD');
+  const [defaultTimeframe, setDefaultTimeframe] = useState('M5 / M15 / H1');
+  const [expiryMinutes, setExpiryMinutes] = useState('15');
+  const [emaFast, setEmaFast] = useState('9');
+  const [emaMid, setEmaMid] = useState('21');
+  const [emaInt, setEmaInt] = useState('50');
+  const [emaMajor, setEmaMajor] = useState('200');
+  const [stochK, setStochK] = useState('14');
+  const [stochD, setStochD] = useState('3');
+  const [aiThreshold, setAiThreshold] = useState('70');
+  const [useGeminiOnEval, setUseGeminiOnEval] = useState(true);
+
+  // Broadcast announcement state
+  const [announceTitle, setAnnounceTitle] = useState('');
+  const [announceMessage, setAnnounceMessage] = useState('');
+  const [cancelReason, setCancelReason] = useState('Invalidated by market structure change');
+
+  const hydrateConfig = (cfg: CentralSignalConfig) => {
+    setEnabled(cfg.enabled);
+    setAutoPublish(cfg.autoPublish);
+    setInstrumentsText(cfg.instruments.join(', '));
+    setDefaultTimeframe(cfg.defaultTimeframe);
+    setExpiryMinutes(String(cfg.signalExpiryMinutes));
+    const emaPro = cfg.strategySettings.emaPro;
+    if (emaPro) {
+      setEmaFast(String(emaPro.emaFast));
+      setEmaMid(String(emaPro.emaMid));
+      setEmaInt(String(emaPro.emaIntermediate));
+      setEmaMajor(String(emaPro.emaMajor));
+      setStochK(String(emaPro.stochK));
+      setStochD(String(emaPro.stochD));
+      setAiThreshold(String(emaPro.aiConfidenceThreshold));
+    }
+  };
+
+  const loadData = useCallback(async () => {
+    setError(null);
+    try {
+      const res = await fetch('/api/admin/signals', { cache: 'no-store' });
+      const json = (await res.json().catch(() => ({}))) as Partial<AdminSignalsResponse> & { error?: string };
+      if (!res.ok || !json.ok || !json.config) {
+        setError(json.error || `Failed to load central signals (${res.status})`);
+        return;
+      }
+      setData(json as AdminSignalsResponse);
+      hydrateConfig(json.config);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to reach admin signals endpoint');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const handleSaveConfig = async () => {
+    setBusy(true);
+    setFeedback(null);
+    setError(null);
+    try {
+      const instruments = instrumentsText
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+      const res = await fetch('/api/admin/signals/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled,
+          autoPublish,
+          instruments: instruments.length > 0 ? instruments : ['XAUUSD'],
+          defaultTimeframe: defaultTimeframe.trim() || 'M5 / M15 / H1',
+          signalExpiryMinutes: Number(expiryMinutes) || 15,
+          strategySettings: {
+            emaPro: {
+              emaFast: Number(emaFast) || 9,
+              emaMid: Number(emaMid) || 21,
+              emaIntermediate: Number(emaInt) || 50,
+              emaMajor: Number(emaMajor) || 200,
+              stochK: Number(stochK) || 14,
+              stochD: Number(stochD) || 3,
+              aiConfidenceThreshold: Number(aiThreshold) || 70,
+            },
+          },
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setError(json.error || 'Could not save central config');
+        return;
+      }
+      setFeedback('Central signal configuration saved.');
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error saving central config');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEvaluateNow = async () => {
+    setBusy(true);
+    setFeedback(null);
+    setError(null);
+    try {
+      const res = await fetch('/api/admin/signals/evaluate-now', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ useGemini: useGeminiOnEval }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        outcome?: string;
+        reason?: string;
+      };
+      if (!res.ok || !json.ok) {
+        setError(json.error || 'Evaluation failed');
+        return;
+      }
+      setFeedback(`Evaluation finished: ${json.outcome ?? 'DONE'}${json.reason ? ` — ${json.reason}` : ''}`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error running evaluation');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSignalAction = async (id: string, action: 'publish' | 'cancel') => {
+    setBusy(true);
+    setFeedback(null);
+    setError(null);
+    try {
+      const res = await fetch(`/api/admin/signals/${encodeURIComponent(id)}/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(action === 'cancel' ? { reason: cancelReason } : {}),
+      });
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setError(json.error || `Failed to ${action} signal`);
+        return;
+      }
+      setFeedback(`Signal ${action === 'publish' ? 'published' : 'cancelled'} successfully.`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Error trying to ${action} signal`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBroadcast = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!announceTitle.trim() || !announceMessage.trim()) return;
+    setBusy(true);
+    setFeedback(null);
+    setError(null);
+    try {
+      const res = await fetch('/api/admin/signals/broadcast-notification', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: announceTitle.trim(),
+          message: announceMessage.trim(),
+          severity: 'INFO',
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setError(json.error || 'Failed to broadcast announcement');
+        return;
+      }
+      setAnnounceTitle('');
+      setAnnounceMessage('');
+      setFeedback('Announcement broadcast to all subscribers.');
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error broadcasting announcement');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="bg-[#111722] border border-[#D4A853]/35 rounded-lg p-4 sm:p-6 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+        <div>
+          <h2 className="text-base font-display font-bold text-[#E5B85C]">
+            Central Signals-Only Engine Control
+          </h2>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Automated broker execution is permanently disabled. Manage the single central signal feed delivered identically to all subscribers.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            disabled={loading || busy}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-white/15 bg-[#0B0F17] text-xs text-slate-200 hover:border-[#D4A853]/50"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> Refresh
+          </button>
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 px-2">
+            <input
+              type="checkbox"
+              checked={useGeminiOnEval}
+              onChange={(e) => setUseGeminiOnEval(e.target.checked)}
+              className="accent-[#D4A853]"
+            />
+            Gemini AI
+          </label>
+          <button
+            type="button"
+            onClick={() => void handleEvaluateNow()}
+            disabled={busy}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[#D4A853] hover:bg-[#E0B866] text-[#0B0F17] text-xs font-bold disabled:opacity-50"
+          >
+            <Play className="w-3.5 h-3.5" /> Evaluate Now
+          </button>
+        </div>
+      </div>
+
+      {feedback && (
+        <div className="p-3 rounded border border-emerald-500/35 bg-emerald-950/25 text-xs text-emerald-200">
+          {feedback}
+        </div>
+      )}
+      {error && (
+        <div className="p-3 rounded border border-red-500/35 bg-red-950/25 text-xs text-red-200">
+          {error}
+        </div>
+      )}
+
+      {data && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+          <div className="p-3 rounded bg-[#0B0F17] border border-white/8">
+            <div className="text-slate-400 font-sans">TickerAll Feed</div>
+            <div
+              className={`mt-1 font-semibold flex items-center gap-1.5 ${
+                data.monitoring.feedState === 'LIVE' || data.monitoring.feedConnected
+                  ? 'text-emerald-400'
+                  : data.monitoring.feedState === 'MARKET_CLOSED' || data.monitoring.feedState === 'CACHED'
+                    ? 'text-sky-300'
+                    : 'text-amber-400'
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5" />
+              {data.monitoring.feedState ?? (data.monitoring.feedConnected ? 'LIVE' : 'OFFLINE')}
+            </div>
+            {(data.monitoring.lastTickAt || data.monitoring.lastCheckedAt) && (
+              <div className="text-[10px] text-slate-500 mt-0.5 truncate">
+                {new Date(data.monitoring.lastTickAt ?? data.monitoring.lastCheckedAt!).toLocaleString(undefined, {
+                  month: 'short',
+                  day: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </div>
+            )}
+          </div>
+          <div className="p-3 rounded bg-[#0B0F17] border border-white/8">
+            <div className="text-slate-400 font-sans">Published / Actionable</div>
+            <div className="mt-1 text-white font-semibold">
+              {data.performance.totalPublishedSignals} / {data.performance.actionableSignals}
+            </div>
+          </div>
+          <div className="p-3 rounded bg-[#0B0F17] border border-white/8">
+            <div className="text-slate-400 font-sans">Win Rate (W/L)</div>
+            <div className="mt-1 text-[#E5B85C] font-semibold">
+              {data.performance.winningSignals + data.performance.losingSignals > 0
+                ? `${data.performance.winRatePct.toFixed(1)}% (${data.performance.winningSignals}/${data.performance.losingSignals})`
+                : 'No closed W/L'}
+            </div>
+          </div>
+          <div className="p-3 rounded bg-[#0B0F17] border border-white/8">
+            <div className="text-slate-400 font-sans">Active Signals</div>
+            <div className="mt-1 text-sky-300 font-semibold">
+              {data.performance.activeOrPendingSignals}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Strategy & Engine Config */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-2 border-t border-white/8">
+        <div className="space-y-3">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+            Central Engine Parameters
+          </h3>
+          <div className="flex flex-wrap gap-4 text-xs text-slate-200">
+            <label className="inline-flex items-center gap-2 min-h-[36px]">
+              <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} className="accent-[#D4A853]" />
+              Engine Enabled
+            </label>
+            <label className="inline-flex items-center gap-2 min-h-[36px]">
+              <input type="checkbox" checked={autoPublish} onChange={(e) => setAutoPublish(e.target.checked)} className="accent-[#D4A853]" />
+              Auto-Publish Signals
+            </label>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+            <label className="col-span-2">
+              <span className="text-slate-400">Instruments (comma separated)</span>
+              <input
+                type="text"
+                value={instrumentsText}
+                onChange={(e) => setInstrumentsText(e.target.value)}
+                className="mt-1 w-full px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-white font-mono"
+              />
+            </label>
+            <label>
+              <span className="text-slate-400">Expiry (mins)</span>
+              <input
+                type="number"
+                value={expiryMinutes}
+                onChange={(e) => setExpiryMinutes(e.target.value)}
+                className="mt-1 w-full px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-white font-mono"
+              />
+            </label>
+            <label>
+              <span className="text-slate-400">EMA Fast</span>
+              <input type="number" value={emaFast} onChange={(e) => setEmaFast(e.target.value)} className="mt-1 w-full px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-white font-mono" />
+            </label>
+            <label>
+              <span className="text-slate-400">EMA Mid</span>
+              <input type="number" value={emaMid} onChange={(e) => setEmaMid(e.target.value)} className="mt-1 w-full px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-white font-mono" />
+            </label>
+            <label>
+              <span className="text-slate-400">EMA Interm.</span>
+              <input type="number" value={emaInt} onChange={(e) => setEmaInt(e.target.value)} className="mt-1 w-full px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-white font-mono" />
+            </label>
+            <label>
+              <span className="text-slate-400">EMA Major</span>
+              <input type="number" value={emaMajor} onChange={(e) => setEmaMajor(e.target.value)} className="mt-1 w-full px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-white font-mono" />
+            </label>
+            <label>
+              <span className="text-slate-400">Stoch %K / %D</span>
+              <div className="mt-1 flex gap-1.5">
+                <input type="number" value={stochK} onChange={(e) => setStochK(e.target.value)} className="w-1/2 px-2 py-2 rounded bg-[#0B0F17] border border-white/12 text-white font-mono" />
+                <input type="number" value={stochD} onChange={(e) => setStochD(e.target.value)} className="w-1/2 px-2 py-2 rounded bg-[#0B0F17] border border-white/12 text-white font-mono" />
+              </div>
+            </label>
+            <label>
+              <span className="text-slate-400">Min AI Score</span>
+              <input type="number" value={aiThreshold} onChange={(e) => setAiThreshold(e.target.value)} className="mt-1 w-full px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-white font-mono" />
+            </label>
+          </div>
+          <label className="block text-xs">
+            <span className="text-slate-400">Default Timeframe Label</span>
+            <input
+              type="text"
+              value={defaultTimeframe}
+              onChange={(e) => setDefaultTimeframe(e.target.value)}
+              className="mt-1 w-full px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-white font-mono"
+            />
+          </label>
+          <button
+            type="button"
+            onClick={() => void handleSaveConfig()}
+            disabled={busy}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold disabled:opacity-50"
+          >
+            <Save className="w-3.5 h-3.5" /> Save Central Parameters
+          </button>
+        </div>
+
+        {/* Broadcast Announcement */}
+        <form onSubmit={handleBroadcast} className="space-y-3">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+            <Megaphone className="w-3.5 h-3.5 text-[#D4A853]" /> Broadcast Notification to All Subscribers
+          </h3>
+          <label className="block text-xs">
+            <span className="text-slate-400">Announcement Title</span>
+            <input
+              type="text"
+              required
+              placeholder="e.g. High-Impact USD News Ahead"
+              value={announceTitle}
+              onChange={(e) => setAnnounceTitle(e.target.value)}
+              className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-white"
+            />
+          </label>
+          <label className="block text-xs">
+            <span className="text-slate-400">Message</span>
+            <textarea
+              rows={4}
+              required
+              placeholder="Write a clear notice that every authorized subscriber will see..."
+              value={announceMessage}
+              onChange={(e) => setAnnounceMessage(e.target.value)}
+              className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-white resize-y"
+            />
+          </label>
+          <button
+            type="submit"
+            disabled={busy}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded bg-[#D4A853] hover:bg-[#E0B866] text-[#0B0F17] text-xs font-bold disabled:opacity-50"
+          >
+            <Send className="w-3.5 h-3.5" /> Send Broadcast
+          </button>
+        </form>
+      </div>
+
+      {/* Recent Central Signals Table */}
+      <div className="pt-3 border-t border-white/8 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+            Recent Central Signals ({data?.signals.length ?? 0})
+          </h3>
+          <input
+            type="text"
+            placeholder="Default cancel reason..."
+            value={cancelReason}
+            onChange={(e) => setCancelReason(e.target.value)}
+            className="px-2.5 py-1.5 rounded bg-[#0B0F17] border border-white/12 text-xs text-slate-200 w-full sm:w-72"
+          />
+        </div>
+        {!data || data.signals.length === 0 ? (
+          <p className="text-xs text-slate-400">No central signals generated yet. Use Evaluate Now when the TickerAll feed is live.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse font-mono tabular-nums">
+              <thead>
+                <tr className="border-b border-white/10 text-[11px] uppercase tracking-wider text-slate-400">
+                  <th className="py-2 pr-3 font-medium">Signal</th>
+                  <th className="py-2 pr-3 font-medium">Entry / SL / TP3</th>
+                  <th className="py-2 pr-3 font-medium">Status</th>
+                  <th className="py-2 pr-3 font-medium">Published</th>
+                  <th className="py-2 font-medium">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/6">
+                {data.signals.slice(0, 12).map((s) => (
+                  <tr key={s.id}>
+                    <td className="py-2 pr-3 whitespace-nowrap">
+                      <span className={s.direction === 'BUY' ? 'text-emerald-400 font-bold' : s.direction === 'SELL' ? 'text-rose-400 font-bold' : 'text-slate-300'}>
+                        {s.instrument} {s.direction}
+                      </span>
+                      <span className="block text-[10px] text-slate-500">{s.lusakaDate} {s.lusakaTime}</span>
+                    </td>
+                    <td className="py-2 pr-3 text-slate-300 whitespace-nowrap">
+                      {s.entryPrice?.toFixed(2) ?? '—'} / {s.stopLoss?.toFixed(2) ?? '—'} / {s.tp3?.toFixed(2) ?? '—'}
+                    </td>
+                    <td className="py-2 pr-3 text-slate-200 whitespace-nowrap">{s.status.replace(/_/g, ' ')}</td>
+                    <td className="py-2 pr-3 whitespace-nowrap">
+                      {s.published ? (
+                        <span className="text-emerald-400">YES</span>
+                      ) : (
+                        <span className="text-amber-300">DRAFT</span>
+                      )}
+                    </td>
+                    <td className="py-2 whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
+                        {!s.published && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleSignalAction(s.id, 'publish')}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600/25 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/40"
+                          >
+                            <CheckCircle2 className="w-3 h-3" /> Publish
+                          </button>
+                        )}
+                        {s.status !== 'CANCELLED' && s.status !== 'EXPIRED' && s.status !== 'STOP_LOSS_HIT' && s.status !== 'TP3_HIT' && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleSignalAction(s.id, 'cancel')}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-600/20 border border-rose-500/40 text-rose-300 hover:bg-rose-600/35"
+                          >
+                            <Ban className="w-3 h-3" /> Cancel
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

@@ -190,6 +190,19 @@ export function getTickerAllHistorySnapshot(): {
   };
 }
 
+export function getLatestClosedCandleTimeMs(): number | null {
+  let latest = 0;
+  for (const list of [cacheState.m1Candles, cacheState.m5Candles, cacheState.m15Candles, cacheState.h1Candles]) {
+    if (list.length > 0) {
+      const last = list[list.length - 1];
+      if (last && Number.isFinite(last.openTimeMs) && last.openTimeMs > latest) {
+        latest = last.openTimeMs;
+      }
+    }
+  }
+  return latest > 0 ? latest : null;
+}
+
 function updateLiveBar(
   current: M15Candle | null,
   bucketMs: number,
@@ -491,10 +504,10 @@ export async function fetchRealTickerAllHistoricalCandles(params: {
 
   const effectiveAccountId = accountId || sessionId || '';
   const symbols = ['GOLD', 'XAUUSD'];
-  const timeframes: Array<{ tf: 'M5' | 'M15' | 'H1'; aliases: string[] }> = [
-    { tf: 'M5', aliases: ['M5', '5m'] },
-    { tf: 'M15', aliases: ['M15', '15m'] },
-    { tf: 'H1', aliases: ['H1', '1h'] },
+  const timeframes: Array<{ tf: 'M5' | 'M15' | 'H1'; aliases: string[]; hours: number }> = [
+    { tf: 'H1', aliases: ['H1', '1h'], hours: Math.max(240, Math.min(periodDays * 24, 720)) },
+    { tf: 'M15', aliases: ['M15', '15m'], hours: Math.max(168, Math.min(periodDays * 24, 336)) },
+    { tf: 'M5', aliases: ['M5', '5m'], hours: Math.max(72, Math.min(periodDays * 24, 168)) },
   ];
 
   let m5Added = 0;
@@ -502,7 +515,7 @@ export async function fetchRealTickerAllHistoricalCandles(params: {
   let h1Added = 0;
   let lastHttpErr: string | null = null;
 
-  for (const { tf, aliases } of timeframes) {
+  for (const { tf, aliases, hours } of timeframes) {
     let fetchedForTf = false;
     for (const sym of symbols) {
       if (fetchedForTf) break;
@@ -512,14 +525,14 @@ export async function fetchRealTickerAllHistoricalCandles(params: {
         if (effectiveAccountId) {
           const encAcct = encodeURIComponent(effectiveAccountId);
           candidatePaths.push(
-            `/v1/accounts/${encAcct}/candles?symbol=${sym}&timeframe=${tfAlias}&from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}`,
-            `/v1/accounts/${encAcct}/history?symbol=${sym}&timeframe=${tfAlias}&from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}`
+            `/v1/accounts/${encAcct}/candles?symbol=${encodeURIComponent(sym)}&timeframe=${encodeURIComponent(tfAlias)}&hours=${hours}`,
+            `/v1/accounts/${encAcct}/candles?symbol=${encodeURIComponent(sym)}&timeframe=${encodeURIComponent(tfAlias)}&from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}`
+          );
+        } else {
+          candidatePaths.push(
+            `/v1/candles?symbol=${encodeURIComponent(sym)}&timeframe=${encodeURIComponent(tfAlias)}&from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}`
           );
         }
-        candidatePaths.push(
-          `/v1/candles?symbol=${sym}&timeframe=${tfAlias}&from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}`,
-          `/v1/history?symbol=${sym}&timeframe=${tfAlias}&from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}`
-        );
 
         for (const p of candidatePaths) {
           try {

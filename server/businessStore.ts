@@ -18,6 +18,10 @@ import type {
   AiTradeApproval,
   AuditLogRecord,
   BrokerAccountSetup,
+  CentralMarketAnalysisSnapshot,
+  CentralNotificationRecord,
+  CentralSignalConfig,
+  CentralSignalRecord,
   DaySessionLevels,
   MasterConfigSyncBundle,
   MoMoConfig,
@@ -395,6 +399,10 @@ export interface BusinessStoreData {
   plans: PlanPricing;
   payments: PaymentRecord[];
   users: StoredUser[];
+  centralSignals?: CentralSignalRecord[];
+  centralNotifications?: CentralNotificationRecord[];
+  centralSignalConfig?: CentralSignalConfig;
+  lastCentralAnalysis?: CentralMarketAnalysisSnapshot | null;
 }
 
 const DEFAULT_PLANS: PlanPricing = {
@@ -444,6 +452,32 @@ function createInitialStore(): BusinessStoreData {
     plans: structuredClone(DEFAULT_PLANS),
     payments: [],
     users: [],
+    centralSignals: [],
+    centralNotifications: [],
+    centralSignalConfig: createDefaultCentralSignalConfig(),
+    lastCentralAnalysis: null,
+  };
+}
+
+export function createDefaultCentralSignalConfig(): CentralSignalConfig {
+  return {
+    enabled: true,
+    autoPublish: true,
+    instruments: ['XAUUSD'],
+    defaultTimeframe: 'M5 / M15 / H1',
+    signalExpiryMinutes: 15,
+    strategySettings: {
+      ...structuredClone(DEFAULT_STRATEGY_SETTINGS),
+      strategyMode: 'EMA_STOCHASTIC_PRO',
+      emaPro: {
+        ...DEFAULT_EMA_PRO_CONFIG,
+        tradingMode: 'SIGNALS_ONLY',
+        demoOnlyMode: true,
+        liveTradingAuthorized: false,
+      },
+    },
+    updatedAt: new Date().toISOString(),
+    updatedBy: 'System',
   };
 }
 
@@ -512,6 +546,26 @@ function loadStoreFromDisk(): BusinessStoreData {
       },
       payments: Array.isArray(parsed.payments) ? parsed.payments : [],
       users: Array.isArray(parsed.users) ? parsed.users : [],
+      centralSignals: Array.isArray(parsed.centralSignals) ? parsed.centralSignals : [],
+      centralNotifications: Array.isArray(parsed.centralNotifications) ? parsed.centralNotifications : [],
+      centralSignalConfig: parsed.centralSignalConfig
+        ? {
+            ...createDefaultCentralSignalConfig(),
+            ...parsed.centralSignalConfig,
+            strategySettings: {
+              ...createDefaultCentralSignalConfig().strategySettings,
+              ...(parsed.centralSignalConfig.strategySettings || {}),
+              emaPro: {
+                ...DEFAULT_EMA_PRO_CONFIG,
+                ...mergeEmaProConfig(parsed.centralSignalConfig.strategySettings?.emaPro),
+                tradingMode: 'SIGNALS_ONLY',
+                demoOnlyMode: true,
+                liveTradingAuthorized: false,
+              },
+            },
+          }
+        : createDefaultCentralSignalConfig(),
+      lastCentralAnalysis: parsed.lastCentralAnalysis ?? null,
     };
     const origUserCount = merged.users.length;
     const origPaymentCount = merged.payments.length;
@@ -781,6 +835,28 @@ export function scheduleStoreSave() {
 
 export function getStore(): BusinessStoreData {
   return storeData;
+}
+
+export function getCentralStoreSlice() {
+  if (!Array.isArray(storeData.centralSignals)) storeData.centralSignals = [];
+  if (!Array.isArray(storeData.centralNotifications)) storeData.centralNotifications = [];
+  if (!storeData.centralSignalConfig) {
+    storeData.centralSignalConfig = createDefaultCentralSignalConfig();
+  }
+  if (storeData.lastCentralAnalysis === undefined) {
+    storeData.lastCentralAnalysis = null;
+  }
+  return {
+    centralSignals: storeData.centralSignals,
+    centralNotifications: storeData.centralNotifications,
+    centralSignalConfig: storeData.centralSignalConfig,
+    get lastCentralAnalysis() {
+      return storeData.lastCentralAnalysis ?? null;
+    },
+    set lastCentralAnalysis(val: CentralMarketAnalysisSnapshot | null) {
+      storeData.lastCentralAnalysis = val;
+    },
+  };
 }
 
 export function getAdminSpreadPolicy(): AdminSpreadPolicy {

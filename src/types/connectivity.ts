@@ -1243,6 +1243,406 @@ export interface MasterConfigSyncBundle {
   desiredConnected: boolean;
 }
 
+// =========================================================================
+// CENTRAL SIGNALS-ONLY PLATFORM TYPES
+// =========================================================================
+
+export type CentralSignalStatus =
+  | 'NEW'
+  | 'ACTIVE'
+  | 'ENTRY_REACHED'
+  | 'TP1_HIT'
+  | 'TP2_HIT'
+  | 'TP3_HIT'
+  | 'STOP_LOSS_HIT'
+  | 'EXPIRED'
+  | 'CANCELLED';
+
+export type CentralNotificationType =
+  | 'NEW_BUY'
+  | 'NEW_SELL'
+  | 'ENTRY_REACHED'
+  | 'TP1_HIT'
+  | 'TP2_HIT'
+  | 'TP3_HIT'
+  | 'STOP_LOSS_HIT'
+  | 'EXPIRED'
+  | 'CANCELLED'
+  | 'ADMIN_ANNOUNCEMENT';
+
+export interface CentralSignalStatusEvent {
+  status: CentralSignalStatus;
+  timestamp: string;
+  lusakaTime: string;
+  price: number | null;
+  note: string;
+}
+
+export interface ConfidenceBreakdownItem {
+  label: string;
+  passed: boolean;
+  points: number;
+  maxPoints: number;
+  detail: string;
+}
+
+export interface HowToTakeTradeStep {
+  stepNumber: number;
+  title: string;
+  content: string;
+}
+
+export interface HowToTakeTradeGuide {
+  steps: HowToTakeTradeStep[];
+  chasingWarning: string;
+  lotSizeFormula: {
+    exampleBalance: number;
+    exampleRiskPct: number;
+    exampleRiskUsd: number;
+    stopDistancePrice: number | null;
+    contractSize: number;
+    formulaText: string;
+    estimatedLot: number | null;
+  };
+  glossary: Array<{ term: string; meaning: string }>;
+}
+
+export interface CentralEmaDetail {
+  period: number;
+  value: number | null;
+  priceRelation: 'ABOVE' | 'BELOW' | 'AT_EMA' | 'UNAVAILABLE';
+  slope: 'RISING' | 'FALLING' | 'FLAT' | 'UNAVAILABLE';
+  role: string;
+}
+
+export interface CentralEmaTimeframeAnalysis {
+  timeframe: 'H1' | 'M15' | 'M5';
+  barsCount: number;
+  available: boolean;
+  emas: CentralEmaDetail[];
+  alignment: 'BULLISH_ALIGNED' | 'BEARISH_ALIGNED' | 'MIXED' | 'CHOPPY' | 'UNAVAILABLE';
+  recentCrossover: 'BULLISH_9_21' | 'BEARISH_9_21' | 'BULLISH_21_50' | 'BEARISH_21_50' | 'NONE';
+  smcAgreement: 'AGREES' | 'DISAGREES' | 'NEUTRAL' | 'UNAVAILABLE';
+  summary: string;
+}
+
+export interface CentralRsiAnalysis {
+  period: 14;
+  available: boolean;
+  value: number | null;
+  prevValue: number | null;
+  condition: 'OVERBOUGHT' | 'OVERSOLD' | 'BULLISH_MOMENTUM' | 'BEARISH_MOMENTUM' | 'NEUTRAL' | 'UNAVAILABLE';
+  momentum: 'RISING' | 'FALLING' | 'FLAT' | 'UNAVAILABLE';
+  plainSummary: string;
+}
+
+export interface CentralAtrAnalysis {
+  period: 14;
+  available: boolean;
+  value: number | null;
+  pips: number | null;
+  volatilityLabel: 'LOW' | 'NORMAL' | 'HIGH' | 'EXTREME' | 'UNAVAILABLE';
+  recommendedSlDistance: number | null;
+  plainSummary: string;
+}
+
+export interface CentralOrderBlockItem {
+  direction: 'BULLISH' | 'BEARISH';
+  high: number;
+  low: number;
+  timeLusaka: string;
+  openTimeMs: number;
+  status: 'FRESH' | 'MITIGATED' | 'INVALIDATED';
+  note: string;
+}
+
+export interface CentralFvgItem {
+  direction: 'BULLISH' | 'BEARISH';
+  top: number;
+  bottom: number;
+  timeLusaka: string;
+  openTimeMs: number;
+  status: 'OPEN' | 'PARTIALLY_FILLED' | 'FILLED';
+  fillPct: number;
+}
+
+export interface CentralLiquidityPoolItem {
+  type: 'BSL' | 'SSL' | 'EQH' | 'EQL';
+  price: number;
+  status: 'ACTIVE' | 'SWEPT';
+  timeLusaka: string | null;
+  note: string;
+}
+
+export interface CentralMarketAnalysisSnapshot {
+  generatedAt: string;
+  lusakaTime: string;
+  instrument: string;
+  dataAvailable: boolean;
+  feedConnected: boolean;
+  dataSourceLabel: string;
+  unavailableReason: string | null;
+  // Section A: Market Overview
+  marketOverview: {
+    currentPrice: number | null;
+    recentDirection: 'UP' | 'DOWN' | 'SIDEWAYS' | 'UNAVAILABLE';
+    marketBias: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'UNAVAILABLE';
+    htfTrend: 'BULLISH' | 'BEARISH' | 'SIDEWAYS' | 'UNAVAILABLE';
+    ltfTrend: 'BULLISH' | 'BEARISH' | 'SIDEWAYS' | 'UNAVAILABLE';
+    marketCondition: 'TRENDING' | 'CHOPPY_SIDEWAYS' | 'HIGH_VOLATILITY' | 'LOW_DATA';
+    volatilityLabel: 'LOW' | 'NORMAL' | 'HIGH' | 'EXTREME' | 'UNAVAILABLE';
+    spreadPoints: number | null;
+    spreadLabel: string;
+    sessionPhase: SessionPhase;
+    isWeekend: boolean;
+  };
+  // Section B: Market Structure
+  marketStructure: {
+    available: boolean;
+    timeframeUsed: 'M15' | 'M5' | 'NONE';
+    trendStructure: 'BULLISH' | 'BEARISH' | 'RANGING' | 'UNAVAILABLE';
+    sequenceLabel: string;
+    swingHighs: SmcSwingPoint[];
+    swingLows: SmcSwingPoint[];
+    lastBos: SmcStructureEvent | null;
+    lastChoch: SmcStructureEvent | null;
+    recentConfirmedEvents: Array<SmcStructureEvent & { confirmationLabel: 'CONFIRMED' }>;
+    plainSummary: string;
+  };
+  // Section C: Liquidity Analysis
+  liquidityAnalysis: {
+    available: boolean;
+    buySidePools: CentralLiquidityPoolItem[];
+    sellSidePools: CentralLiquidityPoolItem[];
+    equalHighs: number[];
+    equalLows: number[];
+    lastSweep: SmcLiquiditySweep | null;
+    potentialTargets: Array<{ label: string; price: number; side: 'ABOVE' | 'BELOW' }>;
+    plainSummary: string;
+  };
+  // Section D: Order Blocks
+  orderBlockAnalysis: {
+    available: boolean;
+    bullishObs: CentralOrderBlockItem[];
+    bearishObs: CentralOrderBlockItem[];
+    plainSummary: string;
+  };
+  // Section E: Fair Value Gaps
+  fvgAnalysis: {
+    available: boolean;
+    bullishFvgs: CentralFvgItem[];
+    bearishFvgs: CentralFvgItem[];
+    plainSummary: string;
+  };
+  // Section F: Complete EMA 9/21/50/200 Analysis
+  emaAnalysis: {
+    h1: CentralEmaTimeframeAnalysis;
+    m15: CentralEmaTimeframeAnalysis;
+    m5: CentralEmaTimeframeAnalysis;
+    crossTimeframeAgreement: 'ALIGNED_BULLISH' | 'ALIGNED_BEARISH' | 'CONFLICTING' | 'CHOPPY' | 'UNAVAILABLE';
+    plainSummary: string;
+  };
+  // Section G: RSI 14 & ATR & Stochastic Analysis
+  momentumAndVolatility: {
+    rsi14M15: CentralRsiAnalysis;
+    rsi14M5: CentralRsiAnalysis;
+    atrM15: CentralAtrAnalysis;
+    atrM5: CentralAtrAnalysis;
+    stochasticM5: {
+      k: number | null;
+      d: number | null;
+      zone: 'OVERSOLD' | 'OVERBOUGHT' | 'NEUTRAL';
+      cross: 'BULLISH_CROSS' | 'BEARISH_CROSS' | 'NONE';
+      note: string;
+    };
+  };
+  // Section H: Complete Trade Setup Analysis
+  tradeSetupAnalysis: {
+    bullishCase: string[];
+    bearishCase: string[];
+    agreeingFactors: string[];
+    disagreeingFactors: string[];
+    invalidationLevel: number | null;
+    invalidationReason: string;
+    recommendedDirection: SignalAction;
+    entryPrice: number | null;
+    entryZoneMin: number | null;
+    entryZoneMax: number | null;
+    stopLoss: number | null;
+    tp1: number | null;
+    tp2: number | null;
+    tp3: number | null;
+    rrRatio: number | null;
+    confidenceScore: number;
+    confidenceBreakdown: ConfidenceBreakdownItem[];
+    priceZone: 'DISCOUNT' | 'PREMIUM' | 'EQUILIBRIUM' | 'UNKNOWN';
+    dealingRangeHigh: number | null;
+    dealingRangeLow: number | null;
+    equilibriumPrice: number | null;
+    disclaimer: string;
+  };
+  // Section I: Final AI Market Verdict
+  finalVerdict: {
+    action: SignalAction;
+    headline: string;
+    currentDirection: string;
+    actionToTake: string;
+    liquidityTarget: string;
+    structureSummary: string;
+    emaSummary: string;
+    rsiSummary: string;
+    confirmationsSufficient: boolean;
+    whatToWaitFor: string;
+    source: 'GEMINI_AI' | 'DETERMINISTIC_ENGINE';
+    updatedAt: string;
+  };
+}
+
+export interface CentralSignalRecord {
+  id: string;
+  setupKey: string;
+  instrument: string;
+  direction: SignalAction; // BUY | SELL | WAIT
+  currentPriceAtCreation: number | null;
+  lastMonitoredPrice: number | null;
+  lastMonitoredAt: string | null;
+  entryPrice: number | null;
+  entryZoneMin: number | null;
+  entryZoneMax: number | null;
+  stopLoss: number | null;
+  tp1: number | null;
+  tp2: number | null;
+  tp3: number | null;
+  rrRatio: number | null;
+  timeframe: string; // e.g. 'M5 / M15 / H1'
+  generatedAt: string;
+  lusakaDate: string;
+  lusakaTime: string;
+  expiresAt: string | null;
+  confidenceScore: number;
+  confidenceBreakdown: ConfidenceBreakdownItem[];
+  confidenceDisclaimer: string;
+  marketTrend: 'BULLISH' | 'BEARISH' | 'SIDEWAYS';
+  status: CentralSignalStatus;
+  statusHistory: CentralSignalStatusEvent[];
+  rationale: string;
+  invalidationLevel: number | null;
+  invalidationReason: string | null;
+  emaSummary: string;
+  stochSummary: string;
+  rsi14: number | null;
+  atr: number | null;
+  smcSummary: string;
+  aiVerdict: {
+    decision: 'APPROVED' | 'REJECTED' | 'WAITING FOR CONFIRMATION' | 'NOT_RUN';
+    confidencePct: number;
+    summary: string;
+    source: 'GEMINI_AI' | 'DETERMINISTIC_ENGINE';
+    ruleAudit: string[];
+  };
+  howToTakeTrade: HowToTakeTradeGuide;
+  source: 'AI_STRATEGY' | 'TELEGRAM' | 'MANUAL_ADMIN';
+  published: boolean;
+  tp1HitAt: string | null;
+  tp2HitAt: string | null;
+  tp3HitAt: string | null;
+  slHitAt: string | null;
+  closedOutcome: 'WIN_TP1' | 'WIN_TP2' | 'WIN_TP3' | 'LOSS_SL' | 'EXPIRED' | 'CANCELLED' | 'OPEN' | null;
+  achievedR: number | null;
+}
+
+export interface CentralNotificationRecord {
+  id: string;
+  type: CentralNotificationType;
+  signalId: string | null;
+  instrument: string;
+  title: string;
+  message: string;
+  timestamp: string;
+  lusakaTime: string;
+  severity: 'INFO' | 'SUCCESS' | 'WARNING' | 'CRITICAL';
+}
+
+export interface CentralPerformanceBucket {
+  key: string;
+  total: number;
+  wins: number;
+  losses: number;
+  expired: number;
+  cancelled: number;
+  active: number;
+  winRatePct: number;
+  avgRr: number;
+}
+
+export interface CentralPerformanceStats {
+  totalPublishedSignals: number;
+  actionableSignals: number;
+  winningSignals: number;
+  losingSignals: number;
+  expiredSignals: number;
+  cancelledSignals: number;
+  activeOrPendingSignals: number;
+  tp1Hits: number;
+  tp2Hits: number;
+  tp3Hits: number;
+  slHits: number;
+  highestTp1OnlyWins: number;
+  highestTp2OnlyWins: number;
+  highestTp3Wins: number;
+  winRatePct: number;
+  averageRr: number;
+  byInstrument: CentralPerformanceBucket[];
+  byTimeframe: CentralPerformanceBucket[];
+  methodologyNote: string;
+}
+
+export interface CentralSignalConfig {
+  enabled: boolean;
+  autoPublish: boolean;
+  instruments: string[];
+  defaultTimeframe: string;
+  signalExpiryMinutes: number;
+  strategySettings: StrategySettings;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface CentralMonitoringState {
+  feedConnected: boolean;
+  monitoringAvailable: boolean;
+  lastTickPrice: number | null;
+  lastTickAt: string | null;
+  sourceLabel: string;
+  statusMessage: string;
+  feedState?: 'LIVE' | 'CACHED' | 'STALE' | 'OFFLINE' | 'MARKET_CLOSED';
+  wsConnected?: boolean;
+  lastCandleAt?: string | null;
+  lastCheckedAt?: string | null;
+  lastError?: string | null;
+  reconnectAttempts?: number;
+  symbol?: string;
+}
+
+export interface CentralSignalsPayload {
+  ok: boolean;
+  signalsOnlyMode: true;
+  monitoring: CentralMonitoringState;
+  configSummary: {
+    enabled: boolean;
+    autoPublish: boolean;
+    instruments: string[];
+    defaultTimeframe: string;
+    signalExpiryMinutes: number;
+    updatedAt: string;
+  };
+  latestActiveSignal: CentralSignalRecord | null;
+  activeSignals: CentralSignalRecord[];
+  analysis: CentralMarketAnalysisSnapshot | null;
+  unreadNotificationsCount: number;
+}
+
+
 
 
 

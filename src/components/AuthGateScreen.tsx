@@ -13,17 +13,11 @@ import {
 } from 'lucide-react';
 import type { User as FirebaseUser } from 'firebase/auth';
 import type {
-  BrokerAccountSetup,
-  BrokerPreset,
   PublicBusinessConfig,
   SubscriptionPlan,
   UserPublicProfile,
   UserSyncBundle,
 } from '../types/connectivity';
-import {
-  BrokerAccountSetupChecklist,
-  isSetupValidClient,
-} from './BrokerAccountSetupChecklist';
 import {
   auth,
   formatFirestoreErrorForUi,
@@ -81,25 +75,7 @@ export function AuthGateScreen({
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
-  const [brokerPreset, setBrokerPreset] = useState<BrokerPreset>('XM');
-  const [customBrokerName, setCustomBrokerName] = useState('');
-  const [brokerServer, setBrokerServer] = useState('');
-  const [mt5Login, setMt5Login] = useState('');
-  const [brokerApiKey, setBrokerApiKey] = useState('');
   const [accountType, setAccountType] = useState<'Demo' | 'Live'>('Demo');
-  const [startingBalance, setStartingBalance] = useState('138.76');
-  const [brokerSetup, setBrokerSetup] = useState<BrokerAccountSetup>({
-    platformMt5: false,
-    accountStandard: false,
-    currencyUsd: false,
-    leverageValid: false,
-    hasWrongMt4OrCtrader: false,
-    hasWrongCentOrEcn: false,
-    hasWrongZmwOrEur: false,
-    selectedBrokerPreset: 'XM',
-    accountVariant: 'STANDARD',
-    confirmedAt: null,
-  });
   const [plan, setPlan] = useState<SubscriptionPlan>('weekly');
   const [paymentMethod, setPaymentMethod] = useState<'Airtel MoMo' | 'MTN MoMo'>('Airtel MoMo');
   const [transactionId, setTransactionId] = useState('');
@@ -325,24 +301,6 @@ export function AuthGateScreen({
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-
-    if (
-      brokerSetup.hasWrongMt4OrCtrader ||
-      brokerSetup.hasWrongZmwOrEur
-    ) {
-      setError(
-        'Unsupported Platform or Currency — Please use an MT5 account (Standard, Cent/Micro, or ECN/Raw) in USD or USC Cents.'
-      );
-      return;
-    }
-    if (!isSetupValidClient(brokerSetup)) {
-      setError('Complete Broker Setup First: MT5 Platform + Account Type + USD/USC Currency + Leverage ≥ 1:200');
-      return;
-    }
-
-    const effectiveBrokerName =
-      brokerPreset === 'Other' ? customBrokerName.trim() || 'Other' : brokerPreset;
-
     setIsSubmitting(true);
     try {
       const firebaseIdToken = auth.currentUser
@@ -355,13 +313,7 @@ export function AuthGateScreen({
           fullName,
           phone,
           password,
-          brokerName: effectiveBrokerName,
-          brokerServer,
-          mt5Login,
-          brokerApiKey,
-          brokerSetup: { ...brokerSetup, selectedBrokerPreset: brokerPreset },
           accountType,
-          startingBalance: Number(startingBalance) || 138.76,
           plan,
           paymentMethod,
           transactionId,
@@ -681,7 +633,7 @@ export function AuthGateScreen({
             Gold AI Trader
           </h1>
           <p className="text-xs text-slate-400">
-            H1/M15/M5 EMA 9/21/50/200 · Stochastic (14,3,3) · SMC + Gemini AI · Asian &amp; London Lusaka · OANDA/TickerAll Feed
+            Centralized AI &amp; SMC XAUUSD Signals · EMA 9/21/50/200 · Stochastic (14,3,3) · RSI 14 · Gemini AI · Manual MT5 Execution
           </p>
         </div>
 
@@ -984,15 +936,15 @@ export function AuthGateScreen({
                   )}
                 </div>
 
-                {/* Red Security Notice — Never Ask for Main Password */}
-                <div className="p-3 rounded-md border border-red-500/45 bg-red-950/30 flex items-start gap-2.5 text-xs text-red-200">
-                  <Lock className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                {/* Signals-Only Privacy Notice */}
+                <div className="p-3 rounded-md border border-emerald-500/35 bg-emerald-950/20 flex items-start gap-2.5 text-xs text-emerald-200">
+                  <Lock className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                   <span>
-                    <strong>Use Investor / Read-Only Password ONLY. Never send Main Password.</strong> We never ask for your MT5 Main Password or withdraw your money.
+                    <strong>Signals-Only Platform — No Broker Connection Required.</strong> We never ask for your XM, Weltrade, or MT5 account login, trading password, or investor password. Execute signals manually in your own MT5 app.
                   </span>
                 </div>
 
-                {/* Account & Broker Details */}
+                {/* Account Details */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <label className="block text-xs">
                     <span className="text-slate-300">Full Name *</span>
@@ -1002,7 +954,7 @@ export function AuthGateScreen({
                       placeholder="John Banda"
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
-                      className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 text-xs focus:outline-none focus:border-[#D4A853]"
+                      className="mt-1 w-full min-h-[44px] px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 text-xs focus:outline-none focus:border-[#D4A853]"
                     />
                   </label>
                   <label className="block text-xs">
@@ -1013,7 +965,7 @@ export function AuthGateScreen({
                       placeholder="+26097..."
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
-                      className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 text-xs font-mono focus:outline-none focus:border-[#D4A853]"
+                      className="mt-1 w-full min-h-[44px] px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 text-xs font-mono focus:outline-none focus:border-[#D4A853]"
                     />
                   </label>
                   <label className="block text-xs">
@@ -1024,114 +976,21 @@ export function AuthGateScreen({
                       minLength={4}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 text-xs focus:outline-none focus:border-[#D4A853]"
+                      className="mt-1 w-full min-h-[44px] px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 text-xs focus:outline-none focus:border-[#D4A853]"
                     />
                   </label>
                   <label className="block text-xs">
-                    <span className="text-slate-300">Broker Name *</span>
+                    <span className="text-slate-300">Preferred Execution Style (Optional)</span>
                     <select
-                      value={brokerPreset}
-                      onChange={(e) => {
-                        const val = e.target.value as BrokerPreset;
-                        setBrokerPreset(val);
-                        setBrokerSetup((prev) => ({
-                          ...prev,
-                          selectedBrokerPreset: val,
-                          ...(val === 'Weltrade' && !prev.accountVariant
-                            ? { accountVariant: 'CENT_USC' }
-                            : {}),
-                        }));
-                      }}
-                      className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 text-xs focus:outline-none focus:border-[#D4A853]"
+                      value={accountType}
+                      onChange={(e) => setAccountType(e.target.value as 'Demo' | 'Live')}
+                      className="mt-1 w-full min-h-[44px] px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 text-xs focus:outline-none focus:border-[#D4A853]"
                     >
-                      <option value="XM">XM</option>
-                      <option value="Exness">Exness</option>
-                      <option value="Weltrade">Weltrade (Standard / Cent)</option>
-                      <option value="Other">Other MT5 Broker</option>
+                      <option value="Demo">Demo (Practice Manually)</option>
+                      <option value="Live">Live (Execute Manually)</option>
                     </select>
                   </label>
-                  {brokerPreset === 'Other' && (
-                    <label className="block text-xs sm:col-span-2">
-                      <span className="text-slate-300">Custom Broker Name *</span>
-                      <input
-                        type="text"
-                        required
-                        placeholder="e.g. HFM, IC Markets, Deriv, FBS"
-                        value={customBrokerName}
-                        onChange={(e) => setCustomBrokerName(e.target.value)}
-                        className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 text-xs focus:outline-none focus:border-[#D4A853]"
-                      />
-                    </label>
-                  )}
-                  <label className="block text-xs">
-                    <span className="text-slate-300">MT5 Login *</span>
-                    <input
-                      type="text"
-                      required
-                      placeholder="e.g. 50234811"
-                      value={mt5Login}
-                      onChange={(e) => setMt5Login(e.target.value)}
-                      className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 text-xs font-mono focus:outline-none focus:border-[#D4A853]"
-                    />
-                  </label>
-                  <label className="block text-xs">
-                    <span className="text-slate-300">Broker Server (Optional)</span>
-                    <input
-                      type="text"
-                      placeholder="e.g. XMGlobal-MT5 / Exness-MT5Real / Weltrade-Real"
-                      value={brokerServer}
-                      onChange={(e) => setBrokerServer(e.target.value)}
-                      className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 text-xs font-mono focus:outline-none focus:border-[#D4A853]"
-                    />
-                  </label>
-                  <label className="block text-xs">
-                    <span className="text-slate-300">
-                      Broker API Key / Investor Password (Optional)
-                    </span>
-                    <input
-                      type="password"
-                      placeholder="Investor / Read-Only Password ONLY"
-                      value={brokerApiKey}
-                      onChange={(e) => setBrokerApiKey(e.target.value)}
-                      className="mt-1 w-full px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 text-xs font-mono focus:outline-none focus:border-[#D4A853]"
-                    />
-                    <span className="mt-1 block text-[10px] text-red-400 font-medium">
-                      Use Investor / Read-Only Password ONLY. Never send Main Password.
-                    </span>
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="block text-xs">
-                      <span className="text-slate-300">Account Type</span>
-                      <select
-                        value={accountType}
-                        onChange={(e) => setAccountType(e.target.value as 'Demo' | 'Live')}
-                        className="mt-1 w-full px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 text-xs"
-                      >
-                        <option value="Demo">Demo</option>
-                        <option value="Live">Live</option>
-                      </select>
-                    </label>
-                    <label className="block text-xs">
-                      <span className="text-slate-300">
-                        Balance ({brokerSetup.accountVariant === 'CENT_USC' ? 'USC' : '$'})
-                      </span>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="1"
-                        value={startingBalance}
-                        onChange={(e) => setStartingBalance(e.target.value)}
-                        className="mt-1 w-full px-2.5 py-2 rounded bg-[#0B0F17] border border-white/12 text-slate-100 text-xs font-mono"
-                      />
-                    </label>
-                  </div>
                 </div>
-
-                {/* Mandatory Broker Account Setup Step */}
-                <BrokerAccountSetupChecklist
-                  setup={brokerSetup}
-                  onChange={setBrokerSetup}
-                />
 
                 {/* Subscription Plan Selection */}
                 <div className="space-y-2 border-t border-white/8 pt-4">

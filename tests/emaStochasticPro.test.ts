@@ -548,9 +548,9 @@ async function main() {
       nowMs: BASE_MONDAY_UTC_MS + 1000,
     });
     assert.equal(gateLiveLocked.allowed, false);
-    assert.match(gateLiveLocked.reason ?? '', /Demo-Only Safety Lock/);
+    assert.match(gateLiveLocked.reason ?? '', /SIGNALS_ONLY_MODE/);
 
-    // c) Disconnected feed blocks execution
+    // c) Disconnected feed also blocks execution
     const demoUser = createMockUser({ accountType: 'Demo' });
     const gateDisc = validateExecutionGate({
       user: demoUser,
@@ -561,109 +561,14 @@ async function main() {
       nowMs: BASE_MONDAY_UTC_MS + 1000,
     });
     assert.equal(gateDisc.allowed, false);
+    assert.match(gateDisc.reason ?? '', /SIGNALS_ONLY_MODE/);
 
-    // d) Mocked Direct TickerAll MT5 XM Demo execution & Idempotency guarantee
+    // d) Adapter permanently rejects execution in Signals-Only mode with zero broker calls
     let postOrderCalls = 0;
-    const mockFetch: typeof fetch = async (input, init) => {
-      const url = String(input);
-      const method = (init?.method || 'GET').toUpperCase();
-      if (url.endsWith('/v1/accounts') && method === 'GET') {
-        return new Response(
-          JSON.stringify({
-            accounts: [
-              {
-                id: 'acc-xm-demo-1',
-                broker: 'mt5',
-                server: 'XMGlobal-MT5 9',
-                accountNumber: '100001',
-                isDemo: true,
-                status: 'connected',
-                hot: true,
-              },
-            ],
-          }),
-          { status: 200 }
-        );
-      }
-      if (url.endsWith('/v1/accounts/acc-xm-demo-1/orders') && method === 'POST') {
-        postOrderCalls += 1;
-        return new Response(
-          JSON.stringify({
-            ticket: 881001,
-            symbol: 'XAUUSD',
-            side: 'BUY',
-            type: 'market',
-            volume: 0.02,
-            price: 2700.12,
-            stopLoss: 2697,
-            takeProfit: 2709,
-            status: 'filled',
-            timestamp: new Date(BASE_MONDAY_UTC_MS + 1000).toISOString(),
-          }),
-          { status: 201 }
-        );
-      }
-      if (url.endsWith('/v1/accounts/acc-xm-demo-1/positions') && method === 'GET') {
-        return new Response(
-          JSON.stringify({
-            accountId: 'acc-xm-demo-1',
-            positions: [
-              {
-                ticket: 881001,
-                symbol: 'XAUUSD',
-                side: 'BUY',
-                volume: 0.02,
-                entryPrice: 2700.12,
-                stopLoss: 2697,
-                takeProfit: 2709,
-                profit: 0.4,
-              },
-            ],
-          }),
-          { status: 200 }
-        );
-      }
-      if (url.endsWith('/v1/accounts/acc-xm-demo-1/positions/close-all') && method === 'POST') {
-        return new Response(
-          JSON.stringify({
-            results: [
-              {
-                ticket: 881001,
-                symbol: 'XAUUSD',
-                side: 'BUY',
-                status: 'ok',
-                closed: true,
-                closePrice: 2704,
-                dealTicket: 9901,
-                profit: 7.76,
-                swap: 0,
-                commission: 0,
-              },
-            ],
-            summary: { requested: 1, ok: 1, failed: 0 },
-          }),
-          { status: 200 }
-        );
-      }
-      if (url.endsWith('/v1/accounts/acc-xm-demo-1') && method === 'GET') {
-        return new Response(
-          JSON.stringify({
-            id: 'acc-xm-demo-1',
-            broker: 'mt5',
-            server: 'XMGlobal-MT5 9',
-            accountNumber: '100001',
-            isDemo: true,
-            status: 'connected',
-            account: { balance: 1007.76, equity: 1007.76 },
-            positions: [],
-            orders: [],
-          }),
-          { status: 200 }
-        );
-      }
-      return new Response(JSON.stringify({ error: 'NOT_MOCKED' }), { status: 404 });
+    const mockFetch: typeof fetch = async () => {
+      postOrderCalls += 1;
+      throw new Error('Broker mutation must NEVER be called in Signals-Only mode');
     };
-
     const mockOpts = {
       apiKey: 'tk_test_key',
       baseUrl: 'https://api.tickerall.com',
@@ -671,7 +576,7 @@ async function main() {
       fetchFn: mockFetch,
     };
 
-    const firstOrd = await executeTradeViaTickerAllAdapter({
+    const blockedOrd = await executeTradeViaTickerAllAdapter({
       user: demoUser,
       signal: sampleSignal,
       latestMarketPrice: 2700.1,
@@ -680,69 +585,18 @@ async function main() {
       nowMs: BASE_MONDAY_UTC_MS + 1000,
       tickerAllOptions: mockOpts,
     });
-    assert.equal(firstOrd.status, 'FILLED');
-    assert.equal(firstOrd.adapterUsed, 'TICKERALL_API');
-    assert.equal(firstOrd.brokerTicket, 881001);
-    assert.equal(postOrderCalls, 1);
+    assert.equal(blockedOrd.status, 'REJECTED');
+    assert.equal(postOrderCalls, 0);
 
-    const duplicateOrd = await executeTradeViaTickerAllAdapter({
-      user: demoUser,
-      signal: sampleSignal,
-      latestMarketPrice: 2700.2,
-      feedConnected: true,
-      isWeekend: false,
-      nowMs: BASE_MONDAY_UTC_MS + 2000,
-      tickerAllOptions: mockOpts,
-    });
-    assert.equal(duplicateOrd.id, firstOrd.id, 'Duplicate signal ID must return same idempotent order record');
-    assert.equal(postOrderCalls, 1, 'Idempotency guard must prevent a duplicate POST /orders call');
-
-    // e) closeAllPositionsSafely requires confirm=true and closes real MT5 position via TickerAll
-    demoUser.tradeOrders = [firstOrd];
-    demoUser.tradeLog.push({
-      id: 'trd-open-1',
-      signalId: sampleSignal.id,
-      orderId: firstOrd.id,
-      dateLusaka: '2026-11-16',
-      timeLusaka: '08:05:00',
-      timestamp: new Date(BASE_MONDAY_UTC_MS).toISOString(),
-      session: 'ASIAN_SESSION',
-      symbol: 'XAUUSD',
-      side: 'BUY',
-      entry: 2700.12,
-      stop: 2697,
-      tp1: 2703,
-      tp2: 2706,
-      tp3: 2709,
-      target: 2706,
-      rrRatio: 3,
-      lots: 0.02,
-      riskDollars: 6,
-      status: 'OPEN',
-      exitPrice: null,
-      pnlDollars: null,
-      notes: 'Open pos',
-    });
-    const unconfirmedClose = await closeAllPositionsSafely({
-      user: demoUser,
-      confirm: false,
-      latestMarketPrice: 2704,
-      tickerAllOptions: mockOpts,
-    });
-    assert.equal(unconfirmedClose.ok, false);
-    assert.equal(demoUser.tradeLog[0].status, 'OPEN');
-
-    const confirmedClose = await closeAllPositionsSafely({
+    // e) closeAllPositionsSafely is permanently blocked in Signals-Only mode
+    const blockedClose = await closeAllPositionsSafely({
       user: demoUser,
       confirm: true,
       latestMarketPrice: 2704,
       tickerAllOptions: mockOpts,
     });
-    assert.equal(confirmedClose.ok, true);
-    assert.equal(confirmedClose.closedCount, 1);
-    assert.equal(demoUser.tradeLog[0].status, 'CLOSED');
-    assert.equal(demoUser.tradeLog[0].exitPrice, 2704);
-    assert.equal(demoUser.balance, 1007.76);
+    assert.equal(blockedClose.ok, false);
+    assert.equal(postOrderCalls, 0);
   });
 
   // 8. Hard Risk Gate inside Gemini Approver (cannot be overridden by AI)
@@ -1173,7 +1027,7 @@ async function main() {
       nowMs: BASE_MONDAY_UTC_MS + 5000,
     });
     assert.equal(dupGate.allowed, false);
-    assert.match(dupGate.reason ?? '', /already OPEN|Duplicate/i);
+    assert.match(dupGate.reason ?? '', /SIGNALS_ONLY_MODE|already OPEN|Duplicate/i);
   });
 
   // 12. All-Session Weekday Trading vs Weekend Closed
@@ -1300,7 +1154,8 @@ async function main() {
       isWeekend: false,
       nowMs: BASE_MONDAY_UTC_MS,
     });
-    assert.equal(gate.allowed, true);
+    assert.equal(gate.allowed, false);
+    assert.match(gate.reason ?? '', /SIGNALS_ONLY_MODE/);
   });
 
   // 15. Gemini Hard Risk Checks No Longer Block on Spread
@@ -1560,7 +1415,7 @@ async function main() {
       nowMs: BASE_MONDAY_UTC_MS + 2000,
     });
     assert.equal(phase1BlockedLiveGate.allowed, false);
-    assert.match(phase1BlockedLiveGate.reason ?? '', /Demo-Only Safety Lock/);
+    assert.match(phase1BlockedLiveGate.reason ?? '', /SIGNALS_ONLY_MODE/);
 
     const liveGateUnlockedOpt = validateExecutionGate({
       user: liveWeltradeUser,
@@ -1571,7 +1426,8 @@ async function main() {
       nowMs: BASE_MONDAY_UTC_MS + 2000,
       tickerAllOptions: { allowLiveExecution: true },
     });
-    assert.equal(liveGateUnlockedOpt.allowed, true);
+    assert.equal(liveGateUnlockedOpt.allowed, false);
+    assert.match(liveGateUnlockedOpt.reason ?? '', /SIGNALS_ONLY_MODE/);
 
     const liveOrder = await executeTradeViaTickerAllAdapter({
       user: liveWeltradeUser,
@@ -1584,8 +1440,8 @@ async function main() {
     });
     assert.equal(
       liveOrder.status,
-      'EXECUTION_UNAVAILABLE',
-      'Missing TickerAll credentials must honestly report EXECUTION_UNAVAILABLE rather than simulating a fill'
+      'REJECTED',
+      'Signals-Only mode must permanently reject order dispatch even when allowLiveExecution=true'
     );
 
     // b) Exness Raw/ECN & XM Cent USD accepted, while MT4/cTrader & ZMW/EUR remain rejected

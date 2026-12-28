@@ -41,11 +41,26 @@ import {
   getTickerAllAccountSnapshot,
   getTickerAllCapabilitiesReport,
   modifyOpenPositionViaTickerAll,
+  SIGNALS_ONLY_ERROR_MESSAGE,
   syncUserAccountFromTickerAll,
 } from './server/tickerAllExecution.ts';
 import {
+  buildMonitoringState,
+  computeCentralPerformanceStats,
+  createCentralNotification,
+  evaluateCentralSignalOnce,
+  monitorCentralSignalsWithLivePrice,
+} from './server/centralSignalEngine.ts';
+import type {
+  CentralMonitoringState,
+  CentralSignalConfig,
+  CentralSignalRecord,
+  CentralSignalsPayload,
+} from './src/types/connectivity.ts';
+import {
   extractBarsFromTickerAllPayload,
   fetchRealTickerAllHistoricalCandles,
+  getLatestClosedCandleTimeMs,
   getTickerAllHistorySnapshot,
   ingestRealTickerAllHistoryCandles,
   recordPrimaryTickerAllTick,
@@ -70,6 +85,7 @@ import {
   getAdminSpreadPolicy,
   getAdminTickerAllKey,
   getAuthenticatedUser,
+  getCentralStoreSlice,
   getStore,
   getUserSessionMeta,
   hashPassword,
@@ -457,6 +473,17 @@ const state: {
   lastAnyFeedSuccessMs: number;
   lastFeedBootMs: number;
   lastAutoReconnectAttemptMs: number;
+  lastWsTickMs: number;
+  lastRestQuoteCheckedMs: number;
+  lastRestQuoteChangedMs: number;
+  lastHistorySyncMs: number;
+  lastQuoteBid: number | null;
+  lastQuoteAsk: number | null;
+  lastQuotePrice: number | null;
+  lastQuoteAtIso: string | null;
+  reconnectAttempts: number;
+  restQuoteInFlight: boolean;
+  historySyncInFlight: boolean;
 } = {
   status: 'disconnected',
   lastError: null,
@@ -531,6 +558,17 @@ const state: {
   lastAnyFeedSuccessMs: 0,
   lastFeedBootMs: Date.now(),
   lastAutoReconnectAttemptMs: 0,
+  lastWsTickMs: 0,
+  lastRestQuoteCheckedMs: 0,
+  lastRestQuoteChangedMs: 0,
+  lastHistorySyncMs: 0,
+  lastQuoteBid: null,
+  lastQuoteAsk: null,
+  lastQuotePrice: null,
+  lastQuoteAtIso: null,
+  reconnectAttempts: 0,
+  restQuoteInFlight: false,
+  historySyncInFlight: false,
 };
 
 const proxyMarketState: {
@@ -884,8 +922,12 @@ function getProxyFeedInfo(user: StoredUser, nowMs = Date.now()): {
 }
 
 function getEffectiveProxyPrice(nowMs = Date.now()): number | null {
-  if (isMasterFeedStale15s(nowMs)) return null;
-  return state.latestTick?.last ?? state.fallbackTick?.last ?? null;
+  if (state.latestTick && !state.latestTick.isFallback && Number.isFinite(state.latestTick.last) && state.latestTick.last > 0) {
+    if (!isMasterFeedStale15s(nowMs)) return state.latestTick.last;
+  }
+  return state.lastQuotePrice && Number.isFinite(state.lastQuotePrice) && state.lastQuotePrice > 0
+    ? state.lastQuotePrice
+    : null;
 }
 
 function mergeCandleCollections(a: M15Candle[], b: M15Candle[]): M15Candle[] {
@@ -1402,107 +1444,8 @@ function resolveUserOpenTradesAtPrice(
     const tickerAllManaged = isTradeManagedByTickerAll(user, t);
 
     // Positions executed via TickerAll MT5 are reconciled against actual broker /positions & /history.
-    // On live ticks, only execute real partial close / SL trailing requests via TickerAll REST (no fake P&L balance mutation).
+    // Signals-Only mode: automated broker partial closes & SL trailing are permanently disabled.
     if (tickerAllManaged) {
-      const isBuy = t.side === 'BUY';
-      const tp1 = typeof t.tp1 === 'number' && Number.isFinite(t.tp1) ? t.tp1 : null;
-      const tp2 = typeof t.tp2 === 'number' && Number.isFinite(t.tp2) ? t.tp2 : null;
-      if (tp1 !== null && !t.tp1Hit && (isBuy ? price >= tp1 : price <= tp1)) {
-        const keyTp1 = `${user.id}:${t.id}:tp1`;
-        if (!tickerAllPosActionInFlight.has(keyTp1)) {
-          tickerAllPosActionInFlight.add(keyTp1);
-          const nextStop =
-            typeof t.tp3 === 'number' && Number.isFinite(t.tp3) && cfg.moveSlToTp1OnTp1
-              ? roundToDigits(tp1, spec.digits)
-              : cfg.moveSlToTp1OnTp1
-                ? roundToDigits(t.entry, spec.digits)
-                : t.stop;
-          const partialVol = cfg.partialProfitEnabled
-            ? Math.max(0.01, round2(t.lots * (typeof t.tp3 === 'number' ? 0.34 : 0.5)))
-            : null;
-          void (async () => {
-            try {
-              const freshUser = findUserById(user.id);
-              const freshTrade = freshUser?.tradeLog.find((tr) => tr.id === t.id);
-              if (!freshUser || !freshTrade || freshTrade.status !== 'OPEN' || freshTrade.tp1Hit) return;
-              if (partialVol && freshTrade.lots > partialVol + 0.005) {
-                await closeSinglePositionViaTickerAll({
-                  user: freshUser,
-                  trade: freshTrade,
-                  volume: partialVol,
-                  idempotencySuffix: `tp1-${freshTrade.id}`,
-                });
-              }
-              if (Math.abs(nextStop - freshTrade.stop) >= spec.pointSize) {
-                await modifyOpenPositionViaTickerAll({
-                  user: freshUser,
-                  trade: freshTrade,
-                  stopLoss: nextStop,
-                  idempotencySuffix: `tp1-sl-${freshTrade.id}`,
-                });
-              }
-              freshTrade.tp1Hit = true;
-              freshTrade.breakevenMoved = true;
-              freshTrade.stop = nextStop;
-              freshTrade.notes = `${freshTrade.notes} · TP1 hit @ $${tp1.toFixed(spec.digits)}, SL trailed to $${nextStop.toFixed(spec.digits)}`;
-              await syncUserAccountFromTickerAll({ user: freshUser, reconcileOpenTrades: true });
-              saveStoreNow();
-              broadcastSse('status');
-            } catch (err) {
-              console.error('[TickerAll TP1 trailing action error]', err);
-            } finally {
-              tickerAllPosActionInFlight.delete(keyTp1);
-            }
-          })();
-        }
-      } else if (
-        tp2 !== null &&
-        t.tp1Hit &&
-        !t.tp2Hit &&
-        typeof t.tp3 === 'number' &&
-        Number.isFinite(t.tp3) &&
-        (isBuy ? price >= tp2 : price <= tp2)
-      ) {
-        const keyTp2 = `${user.id}:${t.id}:tp2`;
-        if (!tickerAllPosActionInFlight.has(keyTp2)) {
-          tickerAllPosActionInFlight.add(keyTp2);
-          const nextStop = cfg.moveSlToTp2OnTp2 ? roundToDigits(tp2, spec.digits) : t.stop;
-          const partialVol = cfg.partialProfitEnabled ? Math.max(0.01, round2(t.lots * 0.33)) : null;
-          void (async () => {
-            try {
-              const freshUser = findUserById(user.id);
-              const freshTrade = freshUser?.tradeLog.find((tr) => tr.id === t.id);
-              if (!freshUser || !freshTrade || freshTrade.status !== 'OPEN' || freshTrade.tp2Hit) return;
-              if (partialVol && freshTrade.lots > partialVol + 0.005) {
-                await closeSinglePositionViaTickerAll({
-                  user: freshUser,
-                  trade: freshTrade,
-                  volume: partialVol,
-                  idempotencySuffix: `tp2-${freshTrade.id}`,
-                });
-              }
-              if (Math.abs(nextStop - freshTrade.stop) >= spec.pointSize) {
-                await modifyOpenPositionViaTickerAll({
-                  user: freshUser,
-                  trade: freshTrade,
-                  stopLoss: nextStop,
-                  idempotencySuffix: `tp2-sl-${freshTrade.id}`,
-                });
-              }
-              freshTrade.tp2Hit = true;
-              freshTrade.stop = nextStop;
-              freshTrade.notes = `${freshTrade.notes} · TP2 hit @ $${tp2.toFixed(spec.digits)}, SL trailed to $${nextStop.toFixed(spec.digits)}`;
-              await syncUserAccountFromTickerAll({ user: freshUser, reconcileOpenTrades: true });
-              saveStoreNow();
-              broadcastSse('status');
-            } catch (err) {
-              console.error('[TickerAll TP2 trailing action error]', err);
-            } finally {
-              tickerAllPosActionInFlight.delete(keyTp2);
-            }
-          })();
-        }
-      }
       continue;
     }
 
@@ -2100,176 +2043,8 @@ async function approveAndExecuteAutoTrade(params: {
   ) {
     return;
   }
-  const user = findUserById(userId);
-  if (!user) return;
-  if (pendingAiUserIds.has(userId)) return;
-
-  pendingAiUserIds.add(userId);
-  broadcastSse('status');
-  try {
-    const openPositionsCount = user.tradeLog.filter((t) => t.status === 'OPEN').length;
-    let approvalToStore = null;
-
-    if (user.settings.aiApproverEnabled !== false) {
-      const aiResult = await reviewTradeWithGeminiApprover({
-        executionContext: 'AUTO',
-        lusakaDate,
-        lusakaTime: sig.lusakaTime,
-        lusakaWeekday,
-        isWeekend,
-        phase,
-        symbol: sig.symbol || 'XAUUSD',
-        proposedSide: sig.action,
-        entry: sig.entry,
-        stop: sig.stop,
-        tp1: sig.tp1,
-        tp2: sig.tp2 ?? sig.target,
-        tp3: sig.tp3 ?? null,
-        lots: lotToUse,
-        accountBalance: user.equity > 0 ? user.equity : user.balance,
-        settings: buildEffectiveSettingsForEvaluation(user),
-        levels: user.levels,
-        emaPro: emaAnalysis,
-        activeSignal: sig,
-        newsStatus,
-        currentCandle,
-        recentClosedCandles: closedCandles,
-        dailyPnlPct,
-        dailyGuardHit,
-        openPositionsCount,
-        lastTickAtMs: state.lastAnyFeedSuccessMs || null,
-        notes: sig.reason,
-      });
-
-      const freshUser = findUserById(userId);
-      if (!freshUser) return;
-      freshUser.lastAiApproval = aiResult.approval;
-      approvalToStore = aiResult.approval;
-
-      if (!aiResult.ok || !aiResult.approval.approved) {
-        freshUser.signalHistory.unshift({
-          id: `hist-aiblk-${sig.id}`,
-          timestamp: new Date().toISOString(),
-          lusakaTime: sig.lusakaTime,
-          strategy: sig.strategy,
-          strategyModule: 'EMA_STOCHASTIC_PRO',
-          setupType: sig.setupType,
-          action: 'BLOCKED',
-          symbol: sig.symbol || 'XAUUSD',
-          price: sig.entry,
-          stop: sig.stop,
-          tp1: sig.tp1,
-          tp2: sig.tp2,
-          tp3: sig.tp3 ?? null,
-          emaAlignment: sig.emaSummary,
-          stochReading: sig.stochSummary,
-          smcEvidence: sig.smcSummary,
-          aiConfidence: aiResult.approval.confidencePct,
-          signalStatus:
-            aiResult.approval.status === 'WAITING FOR CONFIRMATION' ? 'WAITING' : 'REJECTED',
-          setupStatus: sig.setupLabel ?? sig.setupType ?? 'EMA STOCHASTIC PRO',
-          blockReason:
-            aiResult.approval.status === 'ERROR'
-              ? `Gemini AI Error: ${aiResult.approval.errorMessage || aiResult.approval.summary}`
-              : `Gemini AI ${aiResult.approval.status} (${aiResult.approval.confidencePct}%): ${aiResult.approval.summary}`,
-        });
-        if (freshUser.signalHistory.length > 120) freshUser.signalHistory.length = 120;
-        saveStoreNow();
-        return;
-      }
-    }
-
-    const freshUser = findUserById(userId);
-    if (!freshUser) return;
-
-    const orderRec = await executeTradeViaTickerAllAdapter({
-      user: freshUser,
-      signal: sig,
-      latestMarketPrice: latestPrice,
-      latestTick,
-      symbolSpec,
-      spreadEvaluation: emaAnalysis.spreadEvaluation ?? null,
-      feedConnected,
-      isWeekend,
-    });
-    freshUser.tradeOrders = [orderRec, ...(freshUser.tradeOrders ?? [])].slice(0, 120);
-
-    if (orderRec.status !== 'FILLED') {
-      const isUncertain = orderRec.status === 'UNCONFIRMED';
-      freshUser.signalHistory.unshift({
-        id: `hist-execblk-${sig.id}`,
-        timestamp: new Date().toISOString(),
-        lusakaTime: sig.lusakaTime,
-        strategy: sig.strategy,
-        strategyModule: 'EMA_STOCHASTIC_PRO',
-        setupType: sig.setupType,
-        action: 'BLOCKED',
-        symbol: sig.symbol || 'XAUUSD',
-        price: sig.entry,
-        stop: sig.stop,
-        tp1: sig.tp1,
-        tp2: sig.tp2,
-        tp3: sig.tp3 ?? null,
-        aiConfidence: approvalToStore?.confidencePct ?? null,
-        signalStatus: isUncertain ? 'WAITING' : 'REJECTED',
-        setupStatus: sig.setupLabel ?? 'Execution Gate',
-        blockReason: `${orderRec.status}: ${orderRec.errorMessage || 'No execution confirmation from TickerAll/Broker'}`,
-      });
-      if (freshUser.signalHistory.length > 120) freshUser.signalHistory.length = 120;
-      saveStoreNow();
-      return;
-    }
-
-    const execEntry = orderRec.actualFillPrice ?? sig.entry;
-    const balanceBefore = round2(freshUser.balance);
-    const tradeEntry: TradeLogEntry = {
-      id: `auto-${sig.id}`,
-      signalId: sig.id,
-      orderId: orderRec.id,
-      dateLusaka: lusakaDate,
-      timeLusaka: sig.lusakaTime,
-      timestamp: sig.timestamp,
-      session: sig.strategy,
-      strategyModule: 'EMA_STOCHASTIC_PRO',
-      marketCondition: emaAnalysis?.marketCondition ?? 'TRENDING',
-      symbol: sig.symbol || 'XAUUSD',
-      side: sig.action,
-      entry: execEntry,
-      stop: sig.stop,
-      tp1: sig.tp1,
-      tp2: sig.tp2,
-      tp3: sig.tp3 ?? null,
-      target: sig.target,
-      tp1Hit: false,
-      tp2Hit: false,
-      breakevenMoved: false,
-      rrRatio: sig.rrRatio,
-      lots: orderRec.lots || lotToUse,
-      riskDollars: round2(Math.abs(execEntry - sig.stop) * (orderRec.lots || lotToUse) * symbolSpec.contractSize),
-      status: 'OPEN',
-      executionStatus: 'FILLED',
-      exitPrice: null,
-      pnlDollars: null,
-      notes: `AUTO EMA STOCHASTIC PRO (TICKERALL #${orderRec.brokerTicket ?? orderRec.brokerOrderId ?? 'N/A'}) via ${freshUser.brokerName} (#${freshUser.mt5Login})${approvalToStore ? ` · AI ${approvalToStore.confidencePct}%` : ''}`,
-      setupStatus: sig.setupLabel ?? sig.setupType ?? 'EMA STOCHASTIC PRO',
-      executionMode: 'AUTO',
-      feedSource: 'TickerAll MT5 Master Feed',
-      brokerName: `${freshUser.brokerName} (${freshUser.accountType})`,
-      balanceBefore,
-      balanceAfter: null,
-      aiApproval: approvalToStore,
-    };
-    freshUser.tradeLog.unshift(tradeEntry);
-    if (freshUser.tradeLog.length > 200) freshUser.tradeLog.length = 200;
-    recomputeUserTradeCountsForToday(freshUser, lusakaDate);
-    notifyTelegramTradeExecution(freshUser, tradeEntry, 'Auto EMA Stochastic Pro');
-    saveStoreNow();
-  } catch (err) {
-    console.error('[AUTO Strategy AI Approver error]', err);
-  } finally {
-    pendingAiUserIds.delete(userId);
-    broadcastSse('status');
-  }
+  // Signals-Only mode: automatic per-user trade execution is permanently disabled.
+  return;
 }
 
 async function executeTelegramSignalForUser(
@@ -2288,376 +2063,13 @@ async function executeTelegramSignalForUser(
       executionNote: 'Subscriber account is not ACTIVE.',
     };
   }
-  const nowMs = Date.now();
-  ensureUserDayRollover(user, nowMs);
-  const clock = getLusakaClock(nowMs);
-  const feedInfo = getProxyFeedInfo(user, nowMs);
-  const cfg = mergeEmaProConfig(user.settings.emaPro);
+  ensureUserDayRollover(user, Date.now());
 
-  if (!msg.parsed.isSignal || !msg.parsed.pair || !msg.parsed.direction || msg.parsed.sl === null || msg.parsed.tp1 === null) {
-    return {
-      executionStatus: 'NOT_SIGNAL',
-      executionNote: 'Normal channel message — not traded.',
-    };
-  }
-
-  const symbol = msg.parsed.pair.toUpperCase();
-  const isGold = isGoldSymbol(symbol);
-  const isCrypto = symbol.includes('BTC') || symbol.includes('ETH');
-  const marketClosedWeekend = clock.isWeekend && !isCrypto;
-  const signalId = `tg-${msg.channelId}-${msg.telegramMessageId}`;
-
-  if (user.tradeLog.some((t) => t.signalId === signalId)) {
-    return {
-      executionStatus: 'DUPLICATE',
-      executionNote: 'Signal already processed for this account.',
-    };
-  }
-
-  if (ensureUserTelegramConfig(user).signalSource === 'STRATEGY') {
-    return {
-      executionStatus: 'IGNORED_SETTING',
-      executionNote: 'Signal source is set to Built-in Strategy only — switch to Telegram or Both to auto-trade.',
-    };
-  }
-  if (cfg.tradingMode === 'SIGNALS_ONLY') {
-    return {
-      executionStatus: 'IGNORED_SETTING',
-      executionNote: 'Trading mode is SIGNALS_ONLY — Telegram signal saved without auto-execution.',
-    };
-  }
-  if (!user.autoTradeEnabled || cfg.tradingRunState !== 'RUNNING') {
-    return {
-      executionStatus: 'BLOCKED',
-      executionNote: !user.autoTradeEnabled
-        ? 'User Auto-Trade switch is OFF.'
-        : `Trading run state is ${cfg.tradingRunState} (must be RUNNING).`,
-    };
-  }
-  if (marketClosedWeekend) {
-    return {
-      executionStatus: 'BLOCKED',
-      executionNote: 'Market closed (Weekend) — execution blocked.',
-    };
-  }
-
-  const openPositionsCount = user.tradeLog.filter((t) => t.status === 'OPEN').length;
-  if (openPositionsCount >= Math.max(1, cfg.maxSimultaneousPositions || 1)) {
-    return {
-      executionStatus: 'BLOCKED',
-      executionNote: `Max simultaneous positions (${openPositionsCount}) reached.`,
-    };
-  }
-  if (user.levels.totalTradesToday >= (user.settings.maxTradesPerDay || 5)) {
-    return {
-      executionStatus: 'BLOCKED',
-      executionNote: `Daily trade limit (${user.settings.maxTradesPerDay}) reached.`,
-    };
-  }
-  const { dailyPnlPct, dailyGuardHit } = computeUserDailyPnl(user, clock.dateLusaka);
-  if (dailyGuardHit) {
-    return {
-      executionStatus: 'BLOCKED',
-      executionNote: `Daily loss guard (${dailyPnlPct.toFixed(2)}%) triggered.`,
-    };
-  }
-
-  const quoteCtx = getLiveQuoteContext(nowMs, feedInfo);
-  const symbolSpec = getEffectiveSymbolSpecForUser(user);
-  const digits = isGold ? symbolSpec.digits : inferSymbolDigits(symbol);
-  const entryPrice =
-    msg.parsed.entry !== null
-      ? roundToDigits(msg.parsed.entry, digits)
-      : isGold && quoteCtx.latestPrice !== null
-        ? roundToDigits(quoteCtx.latestPrice, digits)
-        : null;
-
-  if (entryPrice === null || !Number.isFinite(entryPrice) || entryPrice <= 0) {
-    return {
-      executionStatus: 'BLOCKED',
-      executionNote: isGold
-        ? 'Live Gold price unavailable to resolve market entry.'
-        : 'Market signal on non-Gold pair requires an explicit numeric entry price.',
-    };
-  }
-
-  const stop = roundToDigits(msg.parsed.sl, digits);
-  const tp1 = roundToDigits(msg.parsed.tp1, digits);
-  const tp2 = roundToDigits(msg.parsed.tp2 ?? tp1, digits);
-  const tp3 = msg.parsed.tp3 !== null ? roundToDigits(msg.parsed.tp3, digits) : null;
-  const target = tp3 ?? tp2 ?? tp1;
-
-  const riskDist = Math.abs(entryPrice - stop);
-  const rewardDist = Math.abs(tp2 - entryPrice);
-  const rrRatio = riskDist > 0 ? round2(rewardDist / riskDist) : 0;
-
-  const autoLot = calculateTieredAutoLot(
-    user.balance,
-    user.settings.maxAutoLotCap ?? 0.5,
-    symbolSpec.contractSize,
-    symbolSpec.currency ?? 'USD'
-  ).effectiveLot;
-
-  const spreadEvaluation: DynamicSpreadEvaluation | null = null;
-
-  const estContractSize = isGold
-    ? symbolSpec.contractSize
-    : symbol.includes('BTC') || symbol.includes('ETH') || symbol.includes('SOL') || symbol.includes('XRP')
-      ? 1
-      : symbol.includes('XAG')
-        ? 5000
-        : symbol.includes('JPY') && entryPrice > 0
-          ? 100000 / entryPrice
-          : /^[A-Z]{6}$/.test(symbol)
-            ? 100000
-            : 100;
-  const riskDollarsEst = round2(riskDist * autoLot * estContractSize);
-  const tradeSignal: TradeSignal = {
-    id: signalId,
-    timestamp: new Date(nowMs).toISOString(),
-    lusakaTime: clock.timeLusaka,
-    strategy: 'ALL_SESSIONS',
-    strategyModule: 'EMA_STOCHASTIC_PRO',
-    setupType: msg.parsed.direction === 'BUY' ? 'CONTINUATION_BUY' : 'CONTINUATION_SELL',
-    setupLabel: `Telegram (${msg.channelTitle})`,
-    action: msg.parsed.direction,
-    symbol,
-    entry: entryPrice,
-    stop,
-    tp1,
-    tp2,
-    tp3,
-    target,
-    rrRatio,
-    riskDollars: riskDollarsEst,
-    suggestedLots: autoLot,
-    reason: `Telegram Signal from ${msg.channelTitle}: ${symbol} ${msg.parsed.direction} @ ${entryPrice} | SL ${stop} | TP1 ${tp1}`,
-    conditions: [
-      {
-        label: 'Telegram User API Signal',
-        passed: true,
-        detail: `${symbol} ${msg.parsed.direction} parsed from ${msg.channelTitle}`,
-      },
-      {
-        label: 'Stop Loss & Take Profit Geometry',
-        passed: true,
-        detail: `SL ${stop} / TP1 ${tp1} / R:R ${rrRatio}:1`,
-      },
-    ],
-  };
-
-  let approvalToStore = null;
-  if (user.settings.aiApproverEnabled !== false) {
-    const hist = getTickerAllHistorySnapshot();
-    const phaseRes = determineSessionPhase(clock.minutes, user.settings, marketClosedWeekend);
-    const newsStatus = evaluateUsdNewsClearance(clock.minutes, user.settings);
-    const m5Combined = isGold
-      ? mergeCandleCollections(hist.m5Candles, proxyMarketState.closedM5Candles)
-      : [];
-    const m15Combined = isGold
-      ? mergeCandleCollections(hist.m15Candles, proxyMarketState.closedCandles)
-      : [];
-    const emaEval = isGold
-      ? evaluateEmaStochasticProSignal({
-          h1Candles: hist.h1Candles,
-          m15Candles: m15Combined,
-          m5Candles: m5Combined,
-          m1Candles: hist.m1Candles,
-          settings: buildEffectiveSettingsForEvaluation(user),
-          levels: user.levels,
-          phase: phaseRes.phase,
-          latestPrice: quoteCtx.latestPrice,
-          bid: quoteCtx.bid,
-          ask: quoteCtx.ask,
-          quoteTimestamp: quoteCtx.quoteTimestamp,
-          quoteSource: quoteCtx.quoteSource,
-          hasTwoSidedQuote: quoteCtx.hasTwoSidedQuote,
-          isFallbackOnly: quoteCtx.isFallbackOnly,
-          symbolSpec,
-          spreadHistory: get24hSpreadHistory(nowMs),
-          spreadEvaluation,
-          accountEquity: user.equity > 0 ? user.equity : user.balance,
-          openPositionsCount,
-          dailyPnlPct,
-          isWeekend: marketClosedWeekend,
-          feedConnected: feedInfo.isLive,
-          nowMs,
-        })
-      : null;
-
-    const aiResult = await reviewTradeWithGeminiApprover({
-      executionContext: 'AUTO',
-      lusakaDate: clock.dateLusaka,
-      lusakaTime: clock.timeLusaka,
-      lusakaWeekday: clock.weekday,
-      isWeekend: marketClosedWeekend,
-      phase: phaseRes.phase,
-      symbol,
-      proposedSide: msg.parsed.direction,
-      entry: entryPrice,
-      stop,
-      tp1,
-      tp2,
-      tp3,
-      lots: autoLot,
-      accountBalance: user.equity > 0 ? user.equity : user.balance,
-      settings: buildEffectiveSettingsForEvaluation(user),
-      levels: user.levels,
-      emaPro: emaEval?.analysis ?? null,
-      activeSignal: tradeSignal,
-      newsStatus,
-      currentCandle: isGold
-        ? proxyMarketState.currentM5Candle ?? proxyMarketState.currentCandle
-        : null,
-      recentClosedCandles: isGold ? m5Combined.slice(-12).reverse() : [],
-      dailyPnlPct,
-      dailyGuardHit,
-      openPositionsCount,
-      lastTickAtMs: isGold ? state.lastAnyFeedSuccessMs || null : null,
-      notes: tradeSignal.reason,
-    });
-
-    const freshUser = findUserById(userId);
-    if (!freshUser) {
-      return { executionStatus: 'BLOCKED', executionNote: 'User account no longer active.' };
-    }
-    freshUser.lastAiApproval = aiResult.approval;
-    approvalToStore = aiResult.approval;
-
-    if (!aiResult.ok || !aiResult.approval.approved) {
-      const blockReason =
-        aiResult.approval.status === 'ERROR'
-          ? `Gemini AI Error: ${aiResult.approval.errorMessage || aiResult.approval.summary}`
-          : `Gemini AI ${aiResult.approval.status} (${aiResult.approval.confidencePct}%): ${aiResult.approval.summary}`;
-      freshUser.signalHistory.unshift({
-        id: `hist-tg-aiblk-${signalId}`,
-        timestamp: new Date().toISOString(),
-        lusakaTime: clock.timeLusaka,
-        strategy: 'ALL_SESSIONS',
-        strategyModule: 'EMA_STOCHASTIC_PRO',
-        action: 'BLOCKED',
-        symbol,
-        price: entryPrice,
-        stop,
-        tp1,
-        tp2,
-        tp3,
-        aiConfidence: aiResult.approval.confidencePct,
-        signalStatus:
-          aiResult.approval.status === 'WAITING FOR CONFIRMATION' ? 'WAITING' : 'REJECTED',
-        setupStatus: `Telegram (${msg.channelTitle})`,
-        blockReason,
-      });
-      if (freshUser.signalHistory.length > 120) freshUser.signalHistory.length = 120;
-      saveStoreNow();
-      return {
-        executionStatus: 'BLOCKED',
-        executionNote: blockReason,
-      };
-    }
-  }
-
-  const freshUser = findUserById(userId);
-  if (!freshUser) {
-    return { executionStatus: 'BLOCKED', executionNote: 'User account no longer active.' };
-  }
-
-  const feedReady = isGold
-    ? feedInfo.isLive
-    : Boolean(feedInfo.isLive || freshUser.brokerConnected);
-
-  const orderRec = await executeTradeViaTickerAllAdapter({
-    user: freshUser,
-    signal: tradeSignal,
-    latestMarketPrice: isGold ? quoteCtx.latestPrice : entryPrice,
-    latestTick: isGold ? quoteCtx.tick : null,
-    symbolSpec,
-    spreadEvaluation: isGold ? spreadEvaluation : null,
-    feedConnected: feedReady,
-    isWeekend: clock.isWeekend && !symbol.includes('BTC') && !symbol.includes('ETH'),
-    nowMs,
-  });
-
-  freshUser.tradeOrders = [orderRec, ...(freshUser.tradeOrders ?? [])].slice(0, 120);
-
-  if (orderRec.status !== 'FILLED') {
-    const isUncertain = orderRec.status === 'UNCONFIRMED';
-    const note = `${orderRec.status}: ${orderRec.errorMessage || 'Order rejected by execution gate'}`;
-    freshUser.signalHistory.unshift({
-      id: `hist-tg-execblk-${signalId}`,
-      timestamp: new Date().toISOString(),
-      lusakaTime: clock.timeLusaka,
-      strategy: 'ALL_SESSIONS',
-      strategyModule: 'EMA_STOCHASTIC_PRO',
-      action: 'BLOCKED',
-      symbol,
-      price: entryPrice,
-      stop,
-      tp1,
-      tp2,
-      tp3,
-      aiConfidence: approvalToStore?.confidencePct ?? null,
-      signalStatus: isUncertain ? 'WAITING' : 'REJECTED',
-      setupStatus: `Telegram (${msg.channelTitle})`,
-      blockReason: note,
-    });
-    if (freshUser.signalHistory.length > 120) freshUser.signalHistory.length = 120;
-    saveStoreNow();
-    return {
-      executionStatus: 'BLOCKED',
-      executionNote: note,
-      orderId: orderRec.id,
-    };
-  }
-
-  const execEntry = orderRec.actualFillPrice ?? entryPrice;
-  const tradeEntry: TradeLogEntry = {
-    id: `auto-tg-${msg.channelId}-${msg.telegramMessageId}`,
-    signalId,
-    orderId: orderRec.id,
-    dateLusaka: clock.dateLusaka,
-    timeLusaka: clock.timeLusaka,
-    timestamp: new Date(nowMs).toISOString(),
-    session: 'ALL_SESSIONS',
-    strategyModule: 'EMA_STOCHASTIC_PRO',
-    symbol,
-    side: msg.parsed.direction,
-    entry: execEntry,
-    stop,
-    tp1,
-    tp2,
-    tp3,
-    target,
-    tp1Hit: false,
-    tp2Hit: false,
-    breakevenMoved: false,
-    rrRatio,
-    lots: orderRec.lots || autoLot,
-    riskDollars: riskDollarsEst,
-    status: 'OPEN',
-    executionStatus: 'FILLED',
-    exitPrice: null,
-    pnlDollars: null,
-    notes: `AUTO TELEGRAM (${msg.channelTitle}) (TICKERALL #${orderRec.brokerTicket ?? orderRec.brokerOrderId ?? 'N/A'}) via ${freshUser.brokerName} (#${freshUser.mt5Login})${approvalToStore ? ` · AI ${approvalToStore.confidencePct}%` : ''}`,
-    setupStatus: `Telegram (${msg.channelTitle})`,
-    executionMode: 'AUTO',
-    feedSource: `Telegram User API (${msg.channelTitle})`,
-    brokerName: `${freshUser.brokerName} (${freshUser.accountType})`,
-    balanceBefore: round2(freshUser.balance),
-    balanceAfter: null,
-    aiApproval: approvalToStore,
-  };
-  freshUser.tradeLog.unshift(tradeEntry);
-  if (freshUser.tradeLog.length > 200) freshUser.tradeLog.length = 200;
-  recomputeUserTradeCountsForToday(freshUser, clock.dateLusaka);
-  notifyTelegramTradeExecution(freshUser, tradeEntry, `Telegram Channel (${msg.channelTitle})`);
-  saveStoreNow();
-
+  // Signals-Only mode: Telegram messages are parsed & logged for manual reference ONLY — never auto-executed.
   return {
-    executionStatus: 'EXECUTED',
-    executionNote: `${orderRec.status} (${symbol} ${msg.parsed.direction} @ ${execEntry}, ${autoLot} lots)`,
-    tradeId: tradeEntry.id,
-    orderId: orderRec.id,
+    executionStatus: 'IGNORED_SETTING',
+    executionNote:
+      'Signals-Only Mode: Telegram signal parsed for reference only. Automated broker order execution is disabled.',
   };
 }
 
@@ -2769,43 +2181,7 @@ function evaluateUserOnProxyTick(user: StoredUser, price: number | null, nowMs: 
       if (user.signalHistory.length > 120) user.signalHistory.length = 120;
     }
 
-    const canAutoMode = cfg.tradingMode === 'AUTOMATIC_TRADING' || cfg.tradingMode === 'BOTH';
-    const activeSignalSource = ensureUserTelegramConfig(user).signalSource || 'BOTH';
-
-    if (
-      canAutoMode &&
-      activeSignalSource !== 'TELEGRAM' &&
-      user.autoTradeEnabled &&
-      isBrokerSetupComplete(user.brokerSetup) &&
-      !hasWrongBrokerSetup(user.brokerSetup) &&
-      !user.processedAutoIds.includes(sig.id)
-    ) {
-      user.processedAutoIds.push(sig.id);
-
-      void approveAndExecuteAutoTrade({
-        userId: user.id,
-        lusakaDate: clock.dateLusaka,
-        lusakaWeekday: clock.weekday,
-        isWeekend: clock.isWeekend,
-        phase: phaseRes.phase,
-        newsStatus,
-        emaAnalysis: emaEval.analysis,
-        activeSignal: sig,
-        lotToUse: sig.suggestedLots,
-        dailyPnlPct,
-        dailyGuardHit,
-        currentCandle: proxyMarketState.currentM5Candle
-          ? { ...proxyMarketState.currentM5Candle }
-          : proxyMarketState.currentCandle
-            ? { ...proxyMarketState.currentCandle }
-            : null,
-        closedCandles: m5Combined.slice(-12).reverse(),
-        latestPrice: quoteCtx.latestPrice,
-        latestTick: quoteCtx.tick,
-        symbolSpec,
-        feedConnected: feedInfo.isLive,
-      });
-    }
+    // Signals-Only mode: never dispatch automated per-user trades.
     dirty = true;
   }
 
@@ -3357,65 +2733,206 @@ async function notifyTelegramPriceFeedRetrying(nowMs = Date.now()): Promise<void
   }
 }
 
-async function refreshFallbackPrice(emitLog = false, force = false): Promise<NormalizedTick | null> {
-  const nowMs = Date.now();
-  if (state.fallbackInFlight) return state.fallbackTick;
-  if (!force && nowMs - state.lastMasterFetchAttemptMs < MASTER_FEED_CACHE_MS) {
-    return state.fallbackTick;
+// Strictly TickerAll-only price provider: third-party fallback feeds (Kraken / Spot-Gold)
+// are disabled so central prices, candles, and signals come exclusively from TickerAll.
+async function fetchTickerAllRestQuote(accountIdOverride?: string | null): Promise<NormalizedTick | null> {
+  const adminApiKey = getAdminTickerAllKey();
+  const effectiveAccountId = (
+    accountIdOverride ||
+    state.sessionInfo.accountId ||
+    state.accountInfo.accountId ||
+    ''
+  ).trim();
+  if (!adminApiKey || !effectiveAccountId || state.restQuoteInFlight) {
+    return null;
   }
-  state.lastMasterFetchAttemptMs = nowMs;
-  state.fallbackInFlight = true;
+
+  state.restQuoteInFlight = true;
+  const startedAt = performance.now();
   try {
-    const krakenCfg = buildFallbackConfig('bullion-kraken');
-    const goldApiCfg = buildFallbackConfig('spot-gold-api');
-    let res: { ok: boolean; tick?: NormalizedTick; error?: string; httpStatus?: number; latencyMs?: number } = {
-      ok: false,
+    const base = (state.config.baseUrl || 'https://api.tickerall.com').replace(/\/+$/, '');
+    const url = `${base}/v1/accounts/${encodeURIComponent(effectiveAccountId)}/quotes?symbols=GOLD`;
+    incrementTickerAllQuota(1);
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${adminApiKey}`,
+        Accept: 'application/json',
+        'User-Agent': 'GoldAITrader/1.0',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    const latencyMs = Math.round((performance.now() - startedAt) * 10) / 10;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    if (!res.ok) {
+      state.lastError = `TickerAll quote check HTTP ${res.status}`;
+      return null;
+    }
+    const json = (await res.json().catch(() => null)) as {
+      quotes?: Array<{ symbol?: string; bid?: number; ask?: number; last?: number; time?: string | number }>;
+    } | null;
+    const quote = Array.isArray(json?.quotes)
+      ? json.quotes.find((q) => q && typeof q === 'object' && (q.symbol || '').toUpperCase().includes('GOLD')) ??
+        json.quotes[0]
+      : null;
+    if (!quote) {
+      return null;
+    }
+    const bid = typeof quote.bid === 'number' && Number.isFinite(quote.bid) && quote.bid > 0 ? quote.bid : null;
+    const ask = typeof quote.ask === 'number' && Number.isFinite(quote.ask) && quote.ask > 0 ? quote.ask : null;
+    const rawLast =
+      typeof quote.last === 'number' && Number.isFinite(quote.last) && quote.last > 0
+        ? quote.last
+        : bid !== null
+          ? bid
+          : ask;
+    if (rawLast === null || !Number.isFinite(rawLast) || rawLast <= 0) {
+      return null;
+    }
+
+    const prevPrice = state.lastQuotePrice;
+    const prevBid = state.lastQuoteBid;
+    const prevAsk = state.lastQuoteAsk;
+    const changed =
+      prevPrice === null ||
+      Math.abs(rawLast - prevPrice) >= 0.005 ||
+      (bid !== null && prevBid !== null && Math.abs(bid - prevBid) >= 0.005) ||
+      (ask !== null && prevAsk !== null && Math.abs(ask - prevAsk) >= 0.005);
+
+    state.lastRestQuoteCheckedMs = nowMs;
+    if (changed) {
+      state.lastRestQuoteChangedMs = nowMs;
+      state.lastQuoteAtIso = nowIso;
+    } else if (!state.lastQuoteAtIso) {
+      const lastCandleMs = getLatestClosedCandleTimeMs();
+      state.lastQuoteAtIso = lastCandleMs ? new Date(lastCandleMs).toISOString() : nowIso;
+    }
+    state.lastQuoteBid = bid;
+    state.lastQuoteAsk = ask;
+    state.lastQuotePrice = round2(rawLast);
+    state.lastAnyFeedSuccessMs = nowMs;
+    state.reconnectAttempts = 0;
+
+    // Only synthesize a REST tick when WS has not recently emitted a live tick
+    const wsRecentlyActive = state.lastWsTickMs > 0 && nowMs - state.lastWsTickMs < 15_000;
+    const resolvedBid = bid ?? round2(rawLast);
+    const resolvedAsk = ask ?? resolvedBid;
+    const resolvedSpread = resolvedAsk >= resolvedBid ? round2(resolvedAsk - resolvedBid) : 0;
+    const resolvedMid = round2((resolvedBid + resolvedAsk) / 2);
+    const tsIso = changed ? nowIso : state.lastQuoteAtIso || nowIso;
+    const tick: NormalizedTick = {
+      seq: ++state.seqCounter,
+      adapterId: 'tickerall-ws',
+      symbol: quote.symbol || 'GOLD',
+      upstreamSymbol: quote.symbol || 'GOLD',
+      last: round2(rawLast),
+      bid: resolvedBid,
+      ask: resolvedAsk,
+      mid: resolvedMid,
+      spread: resolvedSpread,
+      spreadBps: resolvedMid > 0 ? round2((resolvedSpread / resolvedMid) * 10000) : 0,
+      digits: 2,
+      pointSize: 0.01,
+      spreadPoints: Math.round(resolvedSpread * 100),
+      hasTwoSidedQuote: bid !== null && ask !== null,
+      volume24h: null,
+      change24hPct: null,
+      latencyMs,
+      httpStatus: res.status,
+      receivedAt: tsIso,
+      upstreamTimestamp: tsIso,
+      sourceLabel: `TickerAll REST (${state.config.brokerServer || 'MT5'})`,
+      isFallback: false,
+      rawPayload: quote,
     };
 
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      res = await fetchHttpTick(krakenCfg, true);
-      if (!res.ok) {
-        res = await fetchHttpTick(goldApiCfg, true);
+    if (!wsRecentlyActive) {
+      state.latestTick = tick;
+      if (changed) {
+        state.recentTicks.unshift(tick);
+        if (state.recentTicks.length > 60) state.recentTicks.length = 60;
+        recordObservedSpreadSample(tick);
+        state.lastPrimaryTickMs = nowMs;
+        state.sessionInfo.lastTickAt = nowIso;
+        state.sessionInfo.tickConfirmed = true;
+        ingestBotTick(tick);
       }
-      if (res.ok && res.tick) break;
-      if (attempt < 3) {
-        await new Promise((r) => setTimeout(r, 500));
-      }
-    }
-
-    if (res.ok && res.tick) {
-      lastPriceFeedRetryCandleBucket = -1;
-      state.fallbackTick = res.tick;
-      state.lastAnyFeedSuccessMs = Date.now();
-      state.fallbackTicks.unshift(res.tick);
-      if (state.fallbackTicks.length > 60) state.fallbackTicks.length = 60;
-      ingestBotTick(res.tick);
-
-      if (emitLog) {
-        addLog({
-          level: 'info',
-          event: 'Fallback Price Updated',
-          adapterId: res.tick.adapterId,
-          endpoint: buildTargetUrl(
-            res.tick.adapterId === 'bullion-kraken'
-              ? buildFallbackConfig('bullion-kraken')
-              : buildFallbackConfig('spot-gold-api')
-          ),
-          httpStatus: res.tick.httpStatus,
-          latencyMs: res.tick.latencyMs,
-          detail: `Gold single price via ${res.tick.sourceLabel}: $${res.tick.last.toFixed(2)}`,
-        });
-      }
-
       broadcastSse('tick');
-      return res.tick;
     }
-
-    await notifyTelegramPriceFeedRetrying(Date.now());
+    return tick;
+  } catch (err) {
+    state.lastError =
+      err instanceof Error ? `TickerAll quote error: ${err.message}` : 'TickerAll quote network error';
     return null;
   } finally {
-    state.fallbackInFlight = false;
+    state.restQuoteInFlight = false;
   }
+}
+
+async function syncTickerAllMarketHistory(
+  accountIdOverride?: string | null,
+  force = false
+): Promise<{ ok: boolean; addedTotal: number }> {
+  const adminApiKey = getAdminTickerAllKey();
+  const effectiveAccountId = (
+    accountIdOverride ||
+    state.sessionInfo.accountId ||
+    state.accountInfo.accountId ||
+    ''
+  ).trim();
+  const nowMs = Date.now();
+  if (!adminApiKey || !effectiveAccountId || state.historySyncInFlight) {
+    return { ok: false, addedTotal: 0 };
+  }
+  if (!force && nowMs - state.lastHistorySyncMs < 5 * 60_000) {
+    return { ok: false, addedTotal: 0 };
+  }
+  state.historySyncInFlight = true;
+  state.lastHistorySyncMs = nowMs;
+  try {
+    const res = await fetchRealTickerAllHistoricalCandles({
+      baseUrl: state.config.baseUrl || 'https://api.tickerall.com',
+      apiKey: adminApiKey,
+      authHeaderMode: state.config.authHeaderMode,
+      sessionId: state.sessionInfo.sessionId,
+      accountId: effectiveAccountId,
+      timeoutMs: 10_000,
+      periodDays: 30,
+      onQuotaUsed: (count) => incrementTickerAllQuota(count),
+    });
+    const addedTotal = res.m5Added + res.m15Added + res.h1Added;
+    if (res.ok && addedTotal > 0) {
+      const hist = getTickerAllHistorySnapshot();
+      proxyMarketState.closedCandles = [...hist.m15Candles]
+        .sort((a, b) => b.openTimeMs - a.openTimeMs)
+        .slice(0, 120);
+      proxyMarketState.closedM5Candles = [...hist.m5Candles]
+        .sort((a, b) => b.openTimeMs - a.openTimeMs)
+        .slice(0, 260);
+      addLog({
+        level: 'success',
+        event: 'TickerAll Historical Candles Synced',
+        adapterId: 'tickerall-ws',
+        endpoint: `/v1/accounts/${effectiveAccountId}/candles`,
+        httpStatus: 200,
+        latencyMs: null,
+        detail: `Loaded H1:+${res.h1Added}, M15:+${res.m15Added}, M5:+${res.m5Added} real GOLD candles`,
+      });
+      broadcastSse('status');
+    } else if (!res.ok && res.error) {
+      state.lastError = `TickerAll history sync: ${res.error}`;
+    }
+    return { ok: res.ok, addedTotal };
+  } finally {
+    state.historySyncInFlight = false;
+  }
+}
+
+async function refreshFallbackPrice(_emitLog = false, _force = false): Promise<NormalizedTick | null> {
+  // Third-party fallback feeds disabled — TickerAll is the sole price provider.
+  return null;
 }
 
 let wsEscalationTimers: Array<ReturnType<typeof setTimeout>> = [];
@@ -3869,8 +3386,7 @@ async function startTickerAllSessionAndStream(
 
   state.status = 'connecting';
   state.lastError = null;
-  state.latestTick = null;
-  state.recentTicks = [];
+  // Preserve last genuine TickerAll cached quote during reconnects so UI clearly shows CACHED/STALE instead of blanking out
   state.sessionInfo = {
     transport: 'websocket',
     sessionId: null,
@@ -4012,6 +3528,13 @@ async function startTickerAllSessionAndStream(
     };
 
     if (accountId) state.accountInfo.accountId = accountId;
+
+    // Immediately fetch genuine TickerAll REST quote & historical candles on session connect
+    const resolvedAccountId = accountId || sessionId || '';
+    if (resolvedAccountId) {
+      void fetchTickerAllRestQuote(resolvedAccountId);
+      void syncTickerAllMarketHistory(resolvedAccountId, true);
+    }
 
     if (!probeMode) startAccountRefreshLoop();
 
@@ -4255,9 +3778,14 @@ async function startTickerAllSessionAndStream(
             );
             state.sessionInfo.quietMarketNotice = null;
             state.lastError = null;
+            state.reconnectAttempts = 0;
             state.status = 'connected';
             if (!state.connectedSince) state.connectedSince = new Date().toISOString();
             startAccountRefreshLoop();
+            if (effectiveAccountId) {
+              void fetchTickerAllRestQuote(effectiveAccountId);
+              void syncTickerAllMarketHistory(effectiveAccountId, false);
+            }
             broadcastSse('status');
 
             if (!settled) {
@@ -4303,6 +3831,14 @@ async function startTickerAllSessionAndStream(
           if (state.recentTicks.length > 60) state.recentTicks.length = 60;
           recordObservedSpreadSample(tick);
 
+          const wsNowMs = Date.now();
+          state.lastWsTickMs = wsNowMs;
+          state.lastRestQuoteChangedMs = wsNowMs;
+          state.lastQuoteBid = tick.bid;
+          state.lastQuoteAsk = tick.ask;
+          state.lastQuotePrice = round2(tick.last);
+          state.lastQuoteAtIso = tick.receivedAt;
+          state.reconnectAttempts = 0;
           state.sessionInfo.tickConfirmed = true;
           state.status = 'connected';
           if (!state.connectedSince) state.connectedSince = new Date().toISOString();
@@ -4356,9 +3892,15 @@ async function startTickerAllSessionAndStream(
           state.sessionInfo.subscribedConfirmed = false;
           await refreshFallbackPrice(true);
           broadcastSse('status');
-          if (getStore().tickerAllMaster.desiredConnected && !getLusakaClock().isWeekend) {
+          if (
+            currentGeneration === state.sessionGeneration &&
+            getStore().tickerAllMaster.desiredConnected &&
+            !getLusakaClock().isWeekend
+          ) {
             setTimeout(() => {
-              void ensureMasterFeedConnected(false);
+              if (currentGeneration === state.sessionGeneration) {
+                void ensureMasterFeedConnected(false);
+              }
             }, 4000);
           }
         } catch (handlerErr) {
@@ -4395,9 +3937,15 @@ async function startTickerAllSessionAndStream(
               : `Proxy feed disconnected (code ${code}). Users notified Feed Offline.`,
           });
           broadcastSse('status');
-          if (keepAliveActive && !getLusakaClock().isWeekend) {
+          if (
+            currentGeneration === state.sessionGeneration &&
+            keepAliveActive &&
+            !getLusakaClock().isWeekend
+          ) {
             setTimeout(() => {
-              void ensureMasterFeedConnected(false);
+              if (currentGeneration === state.sessionGeneration) {
+                void ensureMasterFeedConnected(false);
+              }
             }, 4000);
           }
         }
@@ -4426,9 +3974,6 @@ async function ensureMasterFeedConnected(forceImmediate = false): Promise<{
   if (!s.tickerAllMaster.desiredConnected) {
     return { ok: false, error: 'Master Feed persistent connection disabled by Admin.' };
   }
-  if (getLusakaClock().isWeekend) {
-    return { ok: false, error: 'Weekend market closed; auto-connect armed for market open.' };
-  }
   if (
     !getAdminTickerAllKey() ||
     !s.tickerAllMaster.brokerServer.trim() ||
@@ -4440,8 +3985,12 @@ async function ensureMasterFeedConnected(forceImmediate = false): Promise<{
     return { ok: false, error: 'Master Feed connection already in progress.' };
   }
   const nowMs = Date.now();
-  if (!forceImmediate && nowMs - state.lastAutoReconnectAttemptMs < 10_000) {
-    return { ok: false, error: 'Reconnect cooldown active.' };
+  const backoffMs = Math.min(60_000, 10_000 * Math.pow(2, Math.min(state.reconnectAttempts, 3)));
+  if (!forceImmediate && nowMs - state.lastAutoReconnectAttemptMs < backoffMs) {
+    return { ok: false, error: `Reconnect backoff active (${Math.round(backoffMs / 1000)}s).` };
+  }
+  if (!forceImmediate) {
+    state.reconnectAttempts = Math.min(state.reconnectAttempts + 1, 10);
   }
 
   state.config.baseUrl = s.tickerAllMaster.baseUrl || state.config.baseUrl;
@@ -4482,27 +4031,26 @@ function startFallbackLoop() {
   state.fallbackTimer = setInterval(() => {
     try {
       const nowMs = Date.now();
-      const isWknd = getLusakaClock(nowMs).isWeekend;
       const s = getStore();
+      const effectiveAccountId = state.sessionInfo.accountId || state.accountInfo.accountId || '';
+      const wsQuiet = !state.lastWsTickMs || nowMs - state.lastWsTickMs >= 8_000;
 
-      // If primary TickerAll WS stalled for >=15s during active trading hours, mark stalled & auto-retry
-      if (
-        state.sessionInfo.tickConfirmed &&
-        !isWknd &&
-        state.lastPrimaryTickMs > 0 &&
-        nowMs - state.lastPrimaryTickMs >= FEED_STALE_PAUSE_MS
-      ) {
-        state.sessionInfo.tickConfirmed = false;
-        state.latestTick = null;
-        state.lastError = 'Feed Paused - Reconnecting...';
-        if (s.tickerAllMaster.desiredConnected) {
-          void ensureMasterFeedConnected(false);
-        }
-      } else if (s.tickerAllMaster.desiredConnected && !isWknd && !masterConnectInFlight) {
+      // Poll genuine TickerAll REST quote whenever WS ticks are quiet (never third-party fallback!)
+      if (effectiveAccountId && wsQuiet && nowMs - state.lastRestQuoteCheckedMs >= 10_000) {
+        void fetchTickerAllRestQuote(effectiveAccountId);
+      }
+
+      // Periodically sync real TickerAll historical candles (H1/M15/M5) every 5 minutes
+      if (effectiveAccountId && nowMs - state.lastHistorySyncMs >= 5 * 60_000) {
+        void syncTickerAllMarketHistory(effectiveAccountId, false);
+      }
+
+      // Reconnect WS automatically with exponential backoff when desired & disconnected
+      if (s.tickerAllMaster.desiredConnected && !masterConnectInFlight) {
         const wsNotOpen = !state.activeWs || state.activeWs.readyState !== WebSocket.OPEN;
         const connectingStuckSilent =
           state.status === 'connecting' &&
-          !state.sessionInfo.tickConfirmed &&
+          !state.sessionInfo.subscribedConfirmed &&
           nowMs - state.lastAutoReconnectAttemptMs >= 45_000;
         const needsReconnect =
           state.status === 'disconnected' ||
@@ -4519,20 +4067,17 @@ function startFallbackLoop() {
         }
       }
 
-      // Clear stale frozen fallback price if ALL upstream feeds failed for >=15s on weekdays
-      if (isMasterFeedStale15s(nowMs) && (state.latestTick || state.fallbackTick)) {
-        state.latestTick = null;
-        state.fallbackTick = null;
+      // Mark tickConfirmed false when no fresh live WS tick has arrived for >=15s (keeps cached price honestly labeled)
+      if (
+        state.sessionInfo.tickConfirmed &&
+        state.lastWsTickMs > 0 &&
+        nowMs - state.lastWsTickMs >= FEED_STALE_PAUSE_MS
+      ) {
         state.sessionInfo.tickConfirmed = false;
-        state.lastError = 'Feed Paused - Reconnecting...';
         broadcastSse('status');
       }
-
-      if (!state.sessionInfo.tickConfirmed) {
-        void refreshFallbackPrice(false);
-      }
     } catch (err) {
-      console.error('[Fallback loop error]', err);
+      console.error('[TickerAll health monitor error]', err);
     }
   }, 3000);
 }
@@ -4752,25 +4297,7 @@ async function startServer() {
       });
       return;
     }
-    if (!mt5Login) {
-      res.status(400).json({ ok: false, error: 'MT5 Login / Account Number is required.' });
-      return;
-    }
-    if (hasWrongBrokerSetup(brokerSetup)) {
-      res.status(400).json({
-        ok: false,
-        error:
-          'Unsupported Platform or Currency — Select MT5 (Standard, Cent/Micro, or ECN/Raw) in USD or USC Cents.',
-      });
-      return;
-    }
-    if (!isBrokerSetupComplete(brokerSetup)) {
-      res.status(400).json({
-        ok: false,
-        error: 'Complete Broker Setup First: MT5 Platform + Account Type + USD/USC Currency + 1:500+ Leverage',
-      });
-      return;
-    }
+    // Signals-Only Mode: Broker account connection, MT5 login, and MT5 passwords are NOT required.
     if (!transactionId && !screenshotDataUrl) {
       res.status(400).json({
         ok: false,
@@ -4839,13 +4366,13 @@ async function startServer() {
       phone,
       normalizedPhone: normPhone,
       passwordHash: hashPassword(password.trim()),
-      brokerName,
-      brokerServer,
-      mt5Login,
-      brokerApiKeyEnc: brokerApiKey ? encryptSecret(brokerApiKey) : '',
-      brokerApiKeyLast4: brokerApiKey ? brokerApiKey.slice(-4) : '',
+      brokerName: brokerName || 'Manual MT5',
+      brokerServer: '',
+      mt5Login: '',
+      brokerApiKeyEnc: '',
+      brokerApiKeyLast4: '',
       brokerBridgeUrl: '',
-      brokerConnected: Boolean(mt5Login && brokerName),
+      brokerConnected: false,
       brokerSetup,
       accountType,
       status: 'PENDING',
@@ -5319,127 +4846,35 @@ async function startServer() {
       res.status(401).json({ ok: false, error: 'Login required' });
       return;
     }
-    const body = (req.body || {}) as {
-      brokerName?: string;
-      brokerServer?: string;
-      mt5Login?: string;
-      brokerApiKey?: string;
-      brokerBridgeUrl?: string;
-      brokerSetup?: Partial<BrokerAccountSetup>;
-      accountType?: 'Demo' | 'Live';
-      balance?: number;
-      disconnect?: boolean;
-    };
-
-    if (body.disconnect) {
-      user.brokerConnected = false;
-      user.autoTradeEnabled = false;
-      saveStoreNow();
-      broadcastSse('status');
-      res.json({ ok: true, user: toPublicUser(user), snapshot: getUserSnapshot(user) });
-      return;
-    }
-
-    if (typeof body.brokerName === 'string' && body.brokerName.trim()) {
-      user.brokerName = body.brokerName.trim();
-    }
-    if (typeof body.brokerServer === 'string') {
-      user.brokerServer = body.brokerServer.trim();
-    }
-    if (typeof body.mt5Login === 'string') {
-      if (body.mt5Login.trim() !== user.mt5Login.trim()) {
-        user.tickerAllAccountId = null;
-        user.tickerAllLastAuthError = null;
-      }
-      user.mt5Login = body.mt5Login.trim();
-    }
-    // Broker Bridge Webhooks are retired in favor of direct TickerAll MT5 execution
+    // Signals-Only Mode: Disconnect & refuse to store subscriber MT5 passwords or API keys.
+    user.brokerConnected = false;
+    user.autoTradeEnabled = false;
+    user.brokerApiKeyEnc = '';
+    user.brokerApiKeyLast4 = '';
     user.brokerBridgeUrl = '';
-    user.tickerAllLastAuthError = null;
-
-    if (body.accountType === 'Demo' || body.accountType === 'Live') {
-      const allowLiveNow = isLiveExecutionAllowedByEnv();
-      user.accountType = body.accountType;
-      const curEma = mergeEmaProConfig(user.settings.emaPro);
-      user.settings.emaPro = {
-        ...curEma,
-        demoOnlyMode: !allowLiveNow || body.accountType !== 'Live',
-        liveTradingAuthorized: allowLiveNow && body.accountType === 'Live',
-      };
-    }
-    if (typeof body.brokerApiKey === 'string' && body.brokerApiKey.trim()) {
-      const cleanKey = body.brokerApiKey.trim();
-      user.brokerApiKeyEnc = encryptSecret(cleanKey);
-      user.brokerApiKeyLast4 = cleanKey.slice(-4);
-    }
-    if (typeof body.balance === 'number' && Number.isFinite(body.balance) && body.balance >= 0) {
-      user.balance = round2(body.balance);
-      user.equity = round2(body.balance);
-      user.lastBalanceSyncAt = new Date().toISOString();
-      user.balanceSyncSource = 'MANUAL';
-    }
-    if (body.brokerSetup) {
-      user.brokerSetup = normalizeBrokerSetup(body.brokerSetup, user.brokerName);
-    } else if (!user.brokerSetup) {
-      user.brokerSetup = normalizeBrokerSetup(undefined, user.brokerName);
-    }
-    const nextVariant = inferBrokerAccountVariant(user.brokerSetup, user.brokerName);
-    if (
-      (nextVariant === 'CENT_USD' || nextVariant === 'CENT_USC') &&
-      (user.settings.maxAutoLotCap ?? 0.5) < 5.0
-    ) {
-      user.settings.maxAutoLotCap = 10.0;
-    }
-    user.brokerConnected = Boolean(user.brokerName.trim() && user.mt5Login.trim());
-    const wrongSetup = hasWrongBrokerSetup(user.brokerSetup);
-    const setupDone = isBrokerSetupComplete(user.brokerSetup);
-    if (!user.brokerConnected || wrongSetup || !setupDone) {
-      user.autoTradeEnabled = false;
-    }
-    let tickerAllSessionStatus: { connected: boolean; accountId: string | null; message: string } | null = null;
-    if (user.brokerConnected && user.accountType === 'Demo') {
-      const syncRes = await syncUserBalanceViaTickerAll(user);
-      tickerAllSessionStatus = {
-        connected: syncRes.ok,
-        accountId: user.tickerAllAccountId ?? null,
-        message: syncRes.message,
-      };
-    }
     saveStoreNow();
-    broadcastSse('status');
-    res.json({
-      ok: true,
-      tickerAllSessionStatus,
+    res.status(403).json({
+      ok: false,
+      signalsOnlyMode: true,
+      error: SIGNALS_ONLY_ERROR_MESSAGE,
       user: toPublicUser(user),
       snapshot: getUserSnapshot(user),
     });
   });
 
-  app.post('/api/user/broker/sync-balance', async (req: Request, res: Response) => {
-    const user = getAuthenticatedUser(req);
-    if (!user) {
-      res.status(401).json({ ok: false, error: 'Login required' });
-      return;
-    }
-    const result = await syncUserBalanceViaTickerAll(user);
-    res.status(result.ok ? 200 : 502).json({
-      ok: result.ok,
-      updated: result.updated,
-      source: result.source,
-      balance: result.balance,
-      equity: result.equity,
-      message: result.message,
-      error: result.ok ? undefined : result.message,
-      user: toPublicUser(user),
-      snapshot: getUserSnapshot(user),
+  app.post('/api/user/broker/sync-balance', async (_req: Request, res: Response) => {
+    res.status(403).json({
+      ok: false,
+      signalsOnlyMode: true,
+      error: SIGNALS_ONLY_ERROR_MESSAGE,
     });
   });
 
   app.post('/api/broker/balance-webhook', (_req: Request, res: Response) => {
     res.status(410).json({
       ok: false,
-      error:
-        'Legacy Broker Bridge Webhook is disabled. Balance & positions sync directly from TickerAll MT5.',
+      signalsOnlyMode: true,
+      error: SIGNALS_ONLY_ERROR_MESSAGE,
     });
   });
 
@@ -5449,69 +4884,21 @@ async function startServer() {
       res.status(401).json({ ok: false, error: 'Login required' });
       return;
     }
-    if (user.status !== 'ACTIVE') {
-      res.status(403).json({ ok: false, error: 'Subscription must be ACTIVE.' });
-      return;
-    }
+    user.autoTradeEnabled = false;
+    saveStoreNow();
     const desired = Boolean((req.body as { enabled?: boolean })?.enabled);
     if (desired) {
-      if (hasWrongBrokerSetup(user.brokerSetup)) {
-        user.autoTradeEnabled = false;
-        saveStoreNow();
-        res.status(400).json({
-          ok: false,
-          error:
-            'Unsupported Platform or Currency — Select MT5 (Standard, Cent/Micro, or ECN/Raw) in USD or USC Cents.',
-          user: toPublicUser(user),
-          snapshot: getUserSnapshot(user),
-        });
-        return;
-      }
-      if (!isBrokerSetupComplete(user.brokerSetup)) {
-        user.autoTradeEnabled = false;
-        saveStoreNow();
-        res.status(400).json({
-          ok: false,
-          error: 'Complete Broker Setup First: MT5 Platform + Account Type + USD/USC Currency + 1:500+ Leverage',
-          user: toPublicUser(user),
-          snapshot: getUserSnapshot(user),
-        });
-        return;
-      }
-      if (!user.brokerConnected) {
-        user.autoTradeEnabled = false;
-        saveStoreNow();
-        res.status(400).json({
-          ok: false,
-          error: 'Connect Broker to enable Auto',
-          user: toPublicUser(user),
-          snapshot: getUserSnapshot(user),
-        });
-        return;
-      }
-      if (user.accountType === 'Live' && !isLiveExecutionAllowedByEnv()) {
-        user.autoTradeEnabled = false;
-        const curEma = mergeEmaProConfig(user.settings.emaPro);
-        user.settings.emaPro = {
-          ...curEma,
-          demoOnlyMode: true,
-          liveTradingAuthorized: false,
-        };
-        saveStoreNow();
-        res.status(403).json({
-          ok: false,
-          error:
-            'Demo-Only Safety Lock active (Phase 1): Live MT5 auto-trading is disabled. Connect your XM Demo account instead.',
-          user: toPublicUser(user),
-          snapshot: getUserSnapshot(user),
-        });
-        return;
-      }
+      res.status(403).json({
+        ok: false,
+        signalsOnlyMode: true,
+        error: SIGNALS_ONLY_ERROR_MESSAGE,
+        user: toPublicUser(user),
+        snapshot: getUserSnapshot(user),
+      });
+      return;
     }
-    user.autoTradeEnabled = desired;
-    saveStoreNow();
     broadcastSse('status');
-    res.json({ ok: true, user: toPublicUser(user), snapshot: getUserSnapshot(user) });
+    res.json({ ok: true, signalsOnlyMode: true, user: toPublicUser(user), snapshot: getUserSnapshot(user) });
   });
 
   app.post('/api/strategy/config', (req: Request, res: Response) => {
@@ -5633,39 +5020,15 @@ async function startServer() {
     const currentCfg = mergeEmaProConfig(user.settings.emaPro);
 
     if (body.action === 'CLOSE_ALL') {
-      if (body.confirm !== true) {
-        res.status(400).json({ ok: false, error: 'Explicit confirmation required to close all positions.' });
-        return;
-      }
-      const quoteNow = getLiveQuoteContext(Date.now());
-      const closeSpec = getEffectiveSymbolSpecForUser(user);
-      const closeRes = await closeAllPositionsSafely({
-        user,
-        confirm: true,
-        latestMarketPrice: quoteNow.latestPrice,
-        bid: quoteNow.bid,
-        ask: quoteNow.ask,
-        digits: closeSpec.digits,
-        contractSize: closeSpec.contractSize,
+      res.status(403).json({
+        ok: false,
+        signalsOnlyMode: true,
+        error: SIGNALS_ONLY_ERROR_MESSAGE,
       });
-      recomputeUserTradeCountsForToday(user, clk.dateLusaka);
-      user.notifications = [
-        {
-          id: `notif-${Date.now()}`,
-          timestamp: nowIso,
-          title: 'Close All Positions Executed',
-          detail: closeRes.message,
-          level: 'WARNING' as const,
-        },
-        ...(user.notifications ?? []),
-      ].slice(0, 60);
-      saveStoreNow();
-      broadcastSse('status');
-      res.json({ ok: true, message: closeRes.message, closedCount: closeRes.closedCount, snapshot: getUserSnapshot(user) });
       return;
     }
 
-    const nextCfg = { ...currentCfg, settingsVersion: currentCfg.settingsVersion + 1 };
+    const nextCfg = { ...currentCfg, tradingMode: 'SIGNALS_ONLY' as const, settingsVersion: currentCfg.settingsVersion + 1 };
     let auditDetail = '';
 
     if (body.action === 'START') {
@@ -5680,21 +5043,18 @@ async function startServer() {
     } else if (body.action === 'EMERGENCY_STOP') {
       nextCfg.tradingRunState = 'EMERGENCY_STOP';
       user.autoTradeEnabled = false;
-      auditDetail = 'EMERGENCY STOP activated (Auto-trading halted)';
-      user.riskEvents = [
-        {
-          id: `rsk-${Date.now()}`,
-          timestamp: nowIso,
-          lusakaTime: clk.timeLusaka,
-          category: 'EMERGENCY_STOP' as const,
-          detail: 'Emergency Stop triggered by user — automatic execution halted',
-          severity: 'CRITICAL' as const,
-        },
-        ...(user.riskEvents ?? []),
-      ].slice(0, 100);
+      auditDetail = 'EMERGENCY STOP activated (Signals-Only)';
     } else if (body.action === 'SET_MODE' && body.tradingMode) {
-      nextCfg.tradingMode = body.tradingMode;
-      auditDetail = `Trading mode switched to ${body.tradingMode}`;
+      if (body.tradingMode !== 'SIGNALS_ONLY') {
+        res.status(403).json({
+          ok: false,
+          signalsOnlyMode: true,
+          error: SIGNALS_ONLY_ERROR_MESSAGE,
+        });
+        return;
+      }
+      nextCfg.tradingMode = 'SIGNALS_ONLY';
+      auditDetail = 'Trading mode locked to SIGNALS_ONLY';
     } else if (body.action === 'SET_DIRECTIONS') {
       if (typeof body.allowBuy === 'boolean') nextCfg.allowBuy = body.allowBuy;
       if (typeof body.allowSell === 'boolean') nextCfg.allowSell = body.allowSell;
@@ -6268,105 +5628,7 @@ async function startServer() {
     let finalExecStatus: TradeLogEntry['executionStatus'] = isSignalOnlyManual ? 'SIGNAL_ONLY' : 'FILLED';
     let finalEntry = roundToDigits(entryPrice, manualSpec.digits);
     let finalLots = lots;
-    let finalNotes = body.notes || 'Manual EMA STOCHASTIC PRO execution';
-
-    if (!isSignalOnlyManual && (body.status === undefined || body.status === 'OPEN')) {
-      const manualSignal: TradeSignal = {
-        id: signalId,
-        timestamp: new Date(nowMs).toISOString(),
-        lusakaTime: clock.timeLusaka,
-        strategy: session,
-        strategyModule: 'EMA_STOCHASTIC_PRO',
-        action: side,
-        symbol,
-        entry: finalEntry,
-        stop: roundToDigits(stopPrice, manualSpec.digits),
-        tp1: tp1Price,
-        tp2: roundToDigits(tp2Input, manualSpec.digits),
-        tp3: resolvedTp3,
-        target: roundToDigits(resolvedTp3 ?? tp2Input, manualSpec.digits),
-        rrRatio: Number(body.rrRatio ?? 2.5),
-        riskDollars: round2(
-          toFiniteNumber(body.riskDollars) ?? Math.abs(entryPrice - stopPrice) * lots * manualSpec.contractSize
-        ),
-        suggestedLots: lots,
-        reason: finalNotes,
-        conditions: [],
-      };
-
-      // Temporarily allow manual execution check even if autoTradeEnabled is OFF
-      const prevAutoFlag = user.autoTradeEnabled;
-      const prevCfgMode = user.settings.emaPro?.tradingMode;
-      const prevRunState = user.settings.emaPro?.tradingRunState;
-      user.autoTradeEnabled = true;
-      if (user.settings.emaPro) {
-        if (user.settings.emaPro.tradingMode === 'SIGNALS_ONLY') {
-          user.settings.emaPro.tradingMode = 'AUTOMATIC_TRADING';
-        }
-        user.settings.emaPro.tradingRunState = 'RUNNING';
-      }
-
-      let orderRec: TradeOrderRecord;
-      try {
-        orderRec = await executeTradeViaTickerAllAdapter({
-          user,
-          signal: manualSignal,
-          latestMarketPrice: manualQuoteCtx.latestPrice ?? finalEntry,
-          symbolSpec: manualSpec,
-          spreadEvaluation: manualSpreadCheck,
-          feedConnected: Boolean(feedInfo.isLive || getAdminTickerAllKey()),
-          isWeekend: clock.isWeekend,
-          nowMs,
-        });
-      } finally {
-        user.autoTradeEnabled = prevAutoFlag;
-        if (user.settings.emaPro) {
-          if (prevCfgMode) user.settings.emaPro.tradingMode = prevCfgMode;
-          if (prevRunState) user.settings.emaPro.tradingRunState = prevRunState;
-        }
-      }
-
-      user.tradeOrders = [orderRec, ...(user.tradeOrders ?? [])].slice(0, 120);
-
-      if (orderRec.status !== 'FILLED') {
-        user.notifications = [
-          {
-            id: `notif-man-${Date.now()}`,
-            timestamp: new Date().toISOString(),
-            level: orderRec.status === 'UNCONFIRMED' ? ('WARNING' as const) : ('CRITICAL' as const),
-            title:
-              orderRec.status === 'UNCONFIRMED'
-                ? 'Manual Order Unconfirmed on MT5'
-                : 'Manual TickerAll Order Rejected',
-            detail: orderRec.errorMessage || orderRec.status,
-            read: false,
-          },
-          ...(user.notifications ?? []),
-        ].slice(0, 80);
-        saveStoreNow();
-        broadcastSse('status');
-        const httpCode =
-          orderRec.status === 'UNCONFIRMED'
-            ? 202
-            : orderRec.status === 'EXECUTION_UNAVAILABLE'
-              ? 503
-              : 422;
-        res.status(httpCode).json({
-          ok: false,
-          unconfirmed: orderRec.status === 'UNCONFIRMED',
-          error: orderRec.errorMessage || `TickerAll status: ${orderRec.status}`,
-          order: orderRec,
-          snapshot: getUserSnapshot(user),
-        });
-        return;
-      }
-
-      finalOrderId = orderRec.id;
-      finalExecStatus = 'FILLED';
-      finalEntry = orderRec.actualFillPrice ?? finalEntry;
-      finalLots = orderRec.lots || lots;
-      finalNotes = `${finalNotes} · TickerAll MT5 #${orderRec.brokerTicket ?? orderRec.brokerOrderId ?? 'N/A'}`;
-    }
+    let finalNotes = body.notes || 'Manual journal entry (Signals-Only Mode)';
 
     const newEntry: TradeLogEntry = {
       id: tradeId,
@@ -6451,55 +5713,7 @@ async function startServer() {
     let brokerClosePrice: number | null = null;
     let brokerRealizedProfit: number | null = null;
 
-    // Close or modify real MT5 position via TickerAll when managed by TickerAll
-    if (tickerAllManaged && existing.status === 'OPEN') {
-      if (nextStatus === 'CLOSED' || nextStatus === 'TP_HIT' || nextStatus === 'SL_HIT') {
-        const closeRes = await closeSinglePositionViaTickerAll({
-          user,
-          trade: existing,
-          idempotencySuffix: `manual-close-${Date.now()}`,
-        });
-        if (!closeRes.ok) {
-          res.status(closeRes.uncertain ? 202 : 422).json({
-            ok: false,
-            unconfirmed: Boolean(closeRes.uncertain),
-            error: closeRes.message,
-            snapshot: getUserSnapshot(user),
-          });
-          return;
-        }
-        if (typeof closeRes.result?.closePrice === 'number' && Number.isFinite(closeRes.result.closePrice)) {
-          brokerClosePrice = closeRes.result.closePrice;
-        }
-        if (typeof closeRes.result?.profit === 'number') {
-          brokerRealizedProfit = round2(
-            (closeRes.result.profit ?? 0) +
-              (closeRes.result.swap ?? 0) +
-              (closeRes.result.commission ?? 0)
-          );
-        }
-      } else if (body.stop !== undefined || body.target !== undefined) {
-        const nextSl =
-          typeof body.stop === 'number' && Number.isFinite(body.stop)
-            ? roundToDigits(body.stop, tradeSpec.digits)
-            : undefined;
-        const nextTp =
-          typeof body.target === 'number' && Number.isFinite(body.target)
-            ? roundToDigits(body.target, tradeSpec.digits)
-            : undefined;
-        const modRes = await modifyOpenPositionViaTickerAll({
-          user,
-          trade: existing,
-          stopLoss: nextSl,
-          takeProfit: nextTp,
-          idempotencySuffix: `manual-mod-${Date.now()}`,
-        });
-        if (!modRes.ok) {
-          res.status(422).json({ ok: false, error: modRes.message, snapshot: getUserSnapshot(user) });
-          return;
-        }
-      }
-    }
+    // Signals-Only Mode: Never close or modify broker positions automatically.
 
     let nextExit: number | null = brokerClosePrice ?? existing.exitPrice;
     if (nextExit === null && body.exitPrice !== undefined) {
@@ -6983,6 +6197,430 @@ async function startServer() {
     });
   });
 
+  // =========================================================================
+  // CENTRAL SIGNALS-ONLY ENDPOINTS (Identical for all authorized subscribers)
+  // =========================================================================
+
+  const buildCentralMonitoringForResponse = () => {
+    const nowMs = Date.now();
+    const isWknd = getLusakaClock(nowMs).isWeekend;
+    const latestCandleMs = getLatestClosedCandleTimeMs();
+    const candleAgeMs = latestCandleMs ? nowMs - latestCandleMs : null;
+    const wsConnected = Boolean(
+      state.activeWs && state.activeWs.readyState === WebSocket.OPEN
+    );
+    const restHealthy =
+      state.lastRestQuoteCheckedMs > 0 && nowMs - state.lastRestQuoteCheckedMs < 60_000;
+    const tickerAllSessionHealthy =
+      (state.status === 'connected' || wsConnected) &&
+      (wsConnected || restHealthy || Boolean(state.sessionInfo.accountId));
+    const wsTickFresh =
+      state.lastWsTickMs > 0 && nowMs - state.lastWsTickMs < 30_000;
+    const restQuoteChangedFresh =
+      state.lastRestQuoteChangedMs > 0 &&
+      nowMs - state.lastRestQuoteChangedMs < 30_000 &&
+      candleAgeMs !== null &&
+      candleAgeMs < 30 * 60_000;
+    const cachedPrice =
+      state.lastQuotePrice ??
+      (state.latestTick && !state.latestTick.isFallback ? state.latestTick.last : null);
+    const hasPrice = typeof cachedPrice === 'number' && Number.isFinite(cachedPrice) && cachedPrice > 0;
+
+    let feedState: NonNullable<CentralMonitoringState['feedState']> = 'OFFLINE';
+    if (!isWknd && tickerAllSessionHealthy && hasPrice && (wsTickFresh || restQuoteChangedFresh)) {
+      feedState = 'LIVE';
+    } else if (
+      tickerAllSessionHealthy &&
+      hasPrice &&
+      (isWknd || (candleAgeMs !== null && candleAgeMs >= 30 * 60_000))
+    ) {
+      feedState = 'MARKET_CLOSED';
+    } else if (tickerAllSessionHealthy && hasPrice) {
+      feedState = 'CACHED';
+    } else if (hasPrice) {
+      feedState = 'STALE';
+    } else {
+      feedState = 'OFFLINE';
+    }
+
+    const lastTickIso =
+      state.lastWsTickMs > 0
+        ? new Date(state.lastWsTickMs).toISOString()
+        : state.lastQuoteAtIso ||
+          (latestCandleMs ? new Date(latestCandleMs).toISOString() : null);
+    const lastCheckedIso =
+      state.lastRestQuoteCheckedMs > 0
+        ? new Date(state.lastRestQuoteCheckedMs).toISOString()
+        : state.lastAnyFeedSuccessMs > 0
+          ? new Date(state.lastAnyFeedSuccessMs).toISOString()
+          : null;
+    const sourceLabel =
+      feedState === 'LIVE'
+        ? `TickerAll Live (${state.config.brokerServer || 'MT5'} GOLD)`
+        : feedState === 'MARKET_CLOSED'
+          ? `TickerAll Connected — Market Closed (${state.config.brokerServer || 'MT5'} GOLD)`
+          : feedState === 'CACHED'
+            ? `TickerAll Connected — Cached Quote (${state.config.brokerServer || 'MT5'} GOLD)`
+            : feedState === 'STALE'
+              ? 'TickerAll Feed Stale — Reconnecting'
+              : 'TickerAll Feed Offline';
+
+    return buildMonitoringState({
+      feedConnected: feedState === 'LIVE',
+      livePrice: feedState === 'LIVE' ? cachedPrice : null,
+      cachedPrice,
+      feedState,
+      wsConnected,
+      lastTickAt: lastTickIso,
+      lastCandleAt: latestCandleMs ? new Date(latestCandleMs).toISOString() : null,
+      lastCheckedAt: lastCheckedIso,
+      lastError: feedState === 'LIVE' ? null : state.lastError,
+      reconnectAttempts: state.reconnectAttempts,
+      symbol: 'GOLD',
+      sourceLabel,
+    });
+  };
+
+  const getCombinedCentralCandles = () => {
+    const hist = getTickerAllHistorySnapshot();
+    const m15Map = new Map<number, M15Candle>();
+    for (const c of [...hist.m15Candles, ...proxyMarketState.closedCandles]) {
+      if (c && c.closed) m15Map.set(c.openTimeMs, c);
+    }
+    const m5Map = new Map<number, M15Candle>();
+    for (const c of [...hist.m5Candles, ...proxyMarketState.closedM5Candles]) {
+      if (c && c.closed) m5Map.set(c.openTimeMs, c);
+    }
+    const h1Map = new Map<number, M15Candle>();
+    for (const c of hist.h1Candles) {
+      if (c && c.closed) h1Map.set(c.openTimeMs, c);
+    }
+    return {
+      h1Candles: Array.from(h1Map.values()).sort((a, b) => a.openTimeMs - b.openTimeMs),
+      m15Candles: Array.from(m15Map.values()).sort((a, b) => a.openTimeMs - b.openTimeMs),
+      m5Candles: Array.from(m5Map.values()).sort((a, b) => a.openTimeMs - b.openTimeMs),
+      m1Candles: hist.m1Candles.filter((c) => c.closed).sort((a, b) => a.openTimeMs - b.openTimeMs),
+    };
+  };
+
+  const runCentralEvaluationCycle = async (useGeminiAi: boolean) => {
+    const slice = getCentralStoreSlice();
+    const nowMs = Date.now();
+    const clock = getLusakaClock(nowMs);
+    const monitoring = buildCentralMonitoringForResponse();
+    const { h1Candles, m15Candles, m5Candles, m1Candles } = getCombinedCentralCandles();
+    const phaseRes = determineSessionPhase(clock.minutes, slice.centralSignalConfig.strategySettings, clock.isWeekend);
+
+    const monRes = monitorCentralSignalsWithLivePrice({
+      signals: slice.centralSignals,
+      notifications: slice.centralNotifications,
+      livePrice: monitoring.lastTickPrice,
+      feedConnected: monitoring.feedConnected,
+      instrument: slice.centralSignalConfig.instruments[0] || 'XAUUSD',
+      nowMs,
+    });
+
+    const evalRes = await evaluateCentralSignalOnce({
+      slice,
+      h1Candles,
+      m15Candles,
+      m5Candles,
+      m1Candles,
+      levels: createFreshDayLevels(clock.dateLusaka),
+      phase: phaseRes.phase,
+      latestPrice: monitoring.lastTickPrice,
+      feedConnected: monitoring.feedConnected,
+      isWeekend: clock.isWeekend,
+      dataSourceLabel: monitoring.sourceLabel,
+      symbolSpec: DEFAULT_SYMBOL_SPEC,
+      useGeminiAi,
+      nowMs,
+    });
+
+    if (monRes.changed || evalRes.changed || evalRes.createdSignal) {
+      saveStoreNow();
+      broadcastSse('status');
+    }
+    return { monitoring, ...evalRes, monChanged: monRes.changed };
+  };
+
+  const requireAuthorizedSignalSubscriber = (req: Request, res: Response): StoredUser | null => {
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Login required' });
+      return null;
+    }
+    if (user.status !== 'ACTIVE' && !isAdminAuthenticated(req)) {
+      res.status(403).json({
+        ok: false,
+        error: 'An ACTIVE subscription is required to view central trading signals.',
+      });
+      return null;
+    }
+    return user;
+  };
+
+  app.get('/api/signals/central', async (req: Request, res: Response) => {
+    if (!requireAuthorizedSignalSubscriber(req, res)) return;
+    const slice = getCentralStoreSlice();
+    const monitoring = buildCentralMonitoringForResponse();
+    if (!slice.lastCentralAnalysis) {
+      await runCentralEvaluationCycle(false);
+    }
+    const publishedSignals = slice.centralSignals.filter((s) => s.published);
+    const activeSignals = publishedSignals.filter(
+      (s) =>
+        s.status === 'NEW' ||
+        s.status === 'ACTIVE' ||
+        s.status === 'ENTRY_REACHED' ||
+        s.status === 'TP1_HIT' ||
+        s.status === 'TP2_HIT'
+    );
+    const payload: CentralSignalsPayload = {
+      ok: true,
+      signalsOnlyMode: true,
+      monitoring,
+      configSummary: {
+        enabled: slice.centralSignalConfig.enabled,
+        autoPublish: slice.centralSignalConfig.autoPublish,
+        instruments: slice.centralSignalConfig.instruments,
+        defaultTimeframe: slice.centralSignalConfig.defaultTimeframe,
+        signalExpiryMinutes: slice.centralSignalConfig.signalExpiryMinutes,
+        updatedAt: slice.centralSignalConfig.updatedAt,
+      },
+      latestActiveSignal: activeSignals[0] ?? null,
+      activeSignals,
+      analysis: slice.lastCentralAnalysis,
+      unreadNotificationsCount: slice.centralNotifications.length,
+    };
+    res.json(payload);
+  });
+
+  app.get('/api/signals/central/history', (req: Request, res: Response) => {
+    if (!requireAuthorizedSignalSubscriber(req, res)) return;
+    const slice = getCentralStoreSlice();
+    const signals = slice.centralSignals.filter((s) => s.published);
+    res.json({
+      ok: true,
+      signalsOnlyMode: true,
+      monitoring: buildCentralMonitoringForResponse(),
+      signals,
+    });
+  });
+
+  app.get('/api/signals/central/performance', (req: Request, res: Response) => {
+    if (!requireAuthorizedSignalSubscriber(req, res)) return;
+    const slice = getCentralStoreSlice();
+    res.json({
+      ok: true,
+      signalsOnlyMode: true,
+      performance: computeCentralPerformanceStats(slice.centralSignals),
+    });
+  });
+
+  app.get('/api/signals/central/notifications', (req: Request, res: Response) => {
+    if (!requireAuthorizedSignalSubscriber(req, res)) return;
+    const slice = getCentralStoreSlice();
+    res.json({
+      ok: true,
+      notifications: slice.centralNotifications.slice(0, 120),
+    });
+  });
+
+  app.get('/api/signals/central/analysis', async (req: Request, res: Response) => {
+    if (!requireAuthorizedSignalSubscriber(req, res)) return;
+    const slice = getCentralStoreSlice();
+    if (!slice.lastCentralAnalysis || req.query.refresh === '1') {
+      await runCentralEvaluationCycle(false);
+    }
+    const { m15Candles, m5Candles } = getCombinedCentralCandles();
+    res.json({
+      ok: true,
+      signalsOnlyMode: true,
+      monitoring: buildCentralMonitoringForResponse(),
+      analysis: slice.lastCentralAnalysis,
+      closedM15Candles: m15Candles.slice(-80),
+      closedM5Candles: m5Candles.slice(-80),
+    });
+  });
+
+  // --- ADMIN CENTRAL SIGNALS CONTROL ROUTES ---
+  app.get('/api/admin/signals', (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    const slice = getCentralStoreSlice();
+    res.json({
+      ok: true,
+      signalsOnlyMode: true,
+      monitoring: buildCentralMonitoringForResponse(),
+      config: slice.centralSignalConfig,
+      signals: slice.centralSignals,
+      notifications: slice.centralNotifications.slice(0, 100),
+      performance: computeCentralPerformanceStats(slice.centralSignals),
+      analysis: slice.lastCentralAnalysis,
+    });
+  });
+
+  app.post('/api/admin/signals/config', (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    const slice = getCentralStoreSlice();
+    const body = (req.body || {}) as Partial<CentralSignalConfig> & {
+      emaProPatch?: Record<string, unknown>;
+    };
+    const curr = slice.centralSignalConfig;
+    const nextInstruments = Array.isArray(body.instruments)
+      ? body.instruments.map((s) => String(s || '').trim().toUpperCase()).filter(Boolean)
+      : curr.instruments;
+    const nextEmaPro = mergeEmaProConfig({
+      ...curr.strategySettings.emaPro,
+      ...(body.strategySettings?.emaPro || {}),
+      ...(body.emaProPatch || {}),
+      tradingMode: 'SIGNALS_ONLY',
+      demoOnlyMode: true,
+      liveTradingAuthorized: false,
+    });
+
+    slice.centralSignalConfig = {
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : curr.enabled,
+      autoPublish: typeof body.autoPublish === 'boolean' ? body.autoPublish : curr.autoPublish,
+      instruments: nextInstruments.length > 0 ? nextInstruments : ['XAUUSD'],
+      defaultTimeframe:
+        typeof body.defaultTimeframe === 'string' && body.defaultTimeframe.trim()
+          ? body.defaultTimeframe.trim()
+          : curr.defaultTimeframe,
+      signalExpiryMinutes:
+        typeof body.signalExpiryMinutes === 'number' && Number.isFinite(body.signalExpiryMinutes)
+          ? Math.max(5, Math.min(240, Math.round(body.signalExpiryMinutes)))
+          : curr.signalExpiryMinutes,
+      strategySettings: {
+        ...curr.strategySettings,
+        ...(body.strategySettings || {}),
+        strategyMode: 'EMA_STOCHASTIC_PRO',
+        emaPro: nextEmaPro,
+      },
+      updatedAt: new Date().toISOString(),
+      updatedBy: 'Admin',
+    };
+    saveStoreNow();
+    broadcastSse('status');
+    res.json({ ok: true, config: slice.centralSignalConfig });
+  });
+
+  app.post('/api/admin/signals/evaluate-now', async (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    const useAi = Boolean((req.body as { useGeminiAi?: boolean })?.useGeminiAi);
+    const out = await runCentralEvaluationCycle(useAi);
+    res.json({
+      ok: true,
+      createdSignal: out.createdSignal,
+      analysis: out.analysis,
+      monitoring: out.monitoring,
+    });
+  });
+
+  app.post('/api/admin/signals/:id/publish', (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    const slice = getCentralStoreSlice();
+    const sig = slice.centralSignals.find((s) => s.id === req.params.id);
+    if (!sig) {
+      res.status(404).json({ ok: false, error: 'Signal not found' });
+      return;
+    }
+    sig.published = true;
+    const notif = createCentralNotification({
+      type: sig.direction === 'SELL' ? 'NEW_SELL' : 'NEW_BUY',
+      signalId: sig.id,
+      instrument: sig.instrument,
+      title: `Published ${sig.direction} Signal: ${sig.instrument}`,
+      message: `${sig.direction} ${sig.instrument} · Entry $${sig.entryPrice?.toFixed(2) ?? '—'} · SL $${sig.stopLoss?.toFixed(2) ?? '—'} · TP1 $${sig.tp1?.toFixed(2) ?? '—'}`,
+      severity: sig.direction === 'BUY' ? 'SUCCESS' : 'WARNING',
+    });
+    slice.centralNotifications.unshift(notif);
+    saveStoreNow();
+    broadcastSse('status');
+    res.json({ ok: true, signal: sig });
+  });
+
+  app.post('/api/admin/signals/:id/cancel', (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    const slice = getCentralStoreSlice();
+    const sig = slice.centralSignals.find((s) => s.id === req.params.id);
+    if (!sig) {
+      res.status(404).json({ ok: false, error: 'Signal not found' });
+      return;
+    }
+    const reason =
+      typeof (req.body as { reason?: string })?.reason === 'string' &&
+      (req.body as { reason?: string }).reason!.trim()
+        ? (req.body as { reason?: string }).reason!.trim()
+        : 'Cancelled by Administrator.';
+    const nowIso = new Date().toISOString();
+    const clk = getLusakaClock();
+    sig.status = 'CANCELLED';
+    sig.closedOutcome = 'CANCELLED';
+    sig.invalidationReason = reason;
+    sig.statusHistory.push({
+      status: 'CANCELLED',
+      timestamp: nowIso,
+      lusakaTime: clk.timeLusaka,
+      price: buildCentralMonitoringForResponse().lastTickPrice,
+      note: reason,
+    });
+    const notif = createCentralNotification({
+      type: 'CANCELLED',
+      signalId: sig.id,
+      instrument: sig.instrument,
+      title: `${sig.instrument} Signal Cancelled`,
+      message: `${sig.direction} ${sig.instrument} cancelled: ${reason}`,
+      severity: 'CRITICAL',
+    });
+    slice.centralNotifications.unshift(notif);
+    saveStoreNow();
+    broadcastSse('status');
+    res.json({ ok: true, signal: sig });
+  });
+
+  app.post('/api/admin/signals/broadcast-notification', (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    const body = (req.body || {}) as { title?: string; message?: string; severity?: 'INFO' | 'SUCCESS' | 'WARNING' | 'CRITICAL' };
+    const title = (body.title || '').trim();
+    const message = (body.message || '').trim();
+    if (!title || !message) {
+      res.status(400).json({ ok: false, error: 'Title and message are required.' });
+      return;
+    }
+    const slice = getCentralStoreSlice();
+    const notif = createCentralNotification({
+      type: 'ADMIN_ANNOUNCEMENT',
+      signalId: null,
+      instrument: slice.centralSignalConfig.instruments[0] || 'XAUUSD',
+      title,
+      message,
+      severity: body.severity || 'INFO',
+    });
+    slice.centralNotifications.unshift(notif);
+    saveStoreNow();
+    broadcastSse('status');
+    res.json({ ok: true, notification: notif });
+  });
+
   // --- ADMIN ONLY ROUTES (/api/admin/*) ---
   app.get('/api/admin/me', (req: Request, res: Response) => {
     res.json({ authenticated: isAdminAuthenticated(req) });
@@ -7269,6 +6907,17 @@ async function startServer() {
     state.sessionInfo.sessionId = null;
     state.sessionInfo.accountId = null;
     state.sessionInfo.wsUrl = null;
+    state.accountInfo.accountId = '';
+    state.lastWsTickMs = 0;
+    state.lastRestQuoteCheckedMs = 0;
+    state.lastRestQuoteChangedMs = 0;
+    state.lastHistorySyncMs = 0;
+    state.lastQuoteBid = null;
+    state.lastQuoteAsk = null;
+    state.lastQuotePrice = null;
+    state.lastQuoteAtIso = null;
+    state.reconnectAttempts = 0;
+    state.lastError = null;
     broadcastSse('status');
     res.json({
       ok: true,
@@ -7671,9 +7320,8 @@ async function startServer() {
       bootStore.tickerAllMaster.mt5AccountNumber || state.config.mt5AccountNumber;
     state.config.hasBrokerPassword = Boolean(getAdminMasterPassword());
 
-    void refreshFallbackPrice(true);
     startFallbackLoop();
-    if (bootStore.tickerAllMaster.desiredConnected && !getLusakaClock().isWeekend) {
+    if (bootStore.tickerAllMaster.desiredConnected) {
       void ensureMasterFeedConnected(true);
     }
     registerTelegramHooks({
@@ -7727,19 +7375,51 @@ async function startServer() {
           }
         }
 
-        if (nowMs - lastBridgeSyncCycleMs >= 15_000) {
+        // Single Central Signal Monitoring & Candle-Close Evaluation (identical for all subscribers)
+        const centralSlice = getCentralStoreSlice();
+        const centralMon = buildCentralMonitoringForResponse();
+        const centralMonRes = monitorCentralSignalsWithLivePrice({
+          signals: centralSlice.centralSignals,
+          notifications: centralSlice.centralNotifications,
+          livePrice: centralMon.lastTickPrice,
+          feedConnected: centralMon.feedConnected,
+          instrument: centralSlice.centralSignalConfig.instruments[0] || 'XAUUSD',
+          nowMs,
+        });
+        if (centralMonRes.changed) {
+          saveStoreNow();
+          broadcastSse('status');
+        }
+
+        const m5EvalBucket = `${clock.dateLusaka}-${Math.floor(clock.minutes / 5)}`;
+        if (nowMs - lastBridgeSyncCycleMs >= 20_000 || proxyMarketState.lastBroadcastKey !== m5EvalBucket) {
           lastBridgeSyncCycleMs = nowMs;
-          syncUsersWithTickerAllAccountInfo();
-          for (const user of getStore().users) {
-            if (
-              user.status === 'ACTIVE' &&
-              user.brokerConnected &&
-              user.accountType === 'Demo' &&
-              (user.tickerAllAccountId || getAdminTickerAllKey())
-            ) {
-              void syncUserBalanceViaTickerAll(user);
+          const isNewM5Bar = proxyMarketState.lastBroadcastKey !== m5EvalBucket;
+          const { h1Candles, m15Candles, m5Candles, m1Candles } = getCombinedCentralCandles();
+          const phaseRes = determineSessionPhase(clock.minutes, centralSlice.centralSignalConfig.strategySettings, clock.isWeekend);
+          void evaluateCentralSignalOnce({
+            slice: centralSlice,
+            h1Candles,
+            m15Candles,
+            m5Candles,
+            m1Candles,
+            levels: createFreshDayLevels(clock.dateLusaka),
+            phase: phaseRes.phase,
+            latestPrice: centralMon.lastTickPrice,
+            feedConnected: centralMon.feedConnected,
+            isWeekend: clock.isWeekend,
+            dataSourceLabel: centralMon.sourceLabel,
+            symbolSpec: DEFAULT_SYMBOL_SPEC,
+            useGeminiAi: isNewM5Bar,
+            nowMs,
+          }).then((res) => {
+            if (res.createdSignal || res.changed) {
+              saveStoreNow();
+              broadcastSse('status');
             }
-          }
+          }).catch((err) => {
+            console.error('[Central Signal Engine cycle error]', err);
+          });
         }
 
         if (proxyMarketState.lastBroadcastKey !== bucketKey) {

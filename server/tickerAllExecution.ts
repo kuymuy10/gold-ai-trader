@@ -710,9 +710,12 @@ export async function getTickerAllSymbolQuote(
   });
 }
 
+export const SIGNALS_ONLY_ERROR_MESSAGE =
+  'SIGNALS_ONLY_MODE: Automated broker order execution is permanently disabled. GOLD AI TRADER publishes signals for manual MT5 execution only.';
+
 export async function placeTickerAllMarketOrder(
-  accountId: string,
-  payload: {
+  _accountId: string,
+  _payload: {
     symbol: string;
     side: 'BUY' | 'SELL';
     volume: number;
@@ -720,102 +723,63 @@ export async function placeTickerAllMarketOrder(
     takeProfit?: number | null;
     comment?: string | null;
   },
-  idempotencyKey: string,
-  opts?: TickerAllExecutionOptions
+  _idempotencyKey: string,
+  _opts?: TickerAllExecutionOptions
 ): Promise<TickerAllOrderResponse> {
-  const body: Record<string, unknown> = {
-    type: 'market',
-    symbol: payload.symbol,
-    side: payload.side,
-    volume: payload.volume,
-  };
-  if (typeof payload.stopLoss === 'number' && Number.isFinite(payload.stopLoss) && payload.stopLoss > 0) {
-    body.stopLoss = payload.stopLoss;
-  }
-  if (
-    typeof payload.takeProfit === 'number' &&
-    Number.isFinite(payload.takeProfit) &&
-    payload.takeProfit > 0
-  ) {
-    body.takeProfit = payload.takeProfit;
-  }
-  if (payload.comment && payload.comment.trim()) {
-    body.comment = payload.comment.trim().slice(0, 31);
-  }
-
-  return tickerAllRequest<TickerAllOrderResponse>({
-    method: 'POST',
-    path: `/v1/accounts/${encodeURIComponent(accountId.trim())}/orders`,
-    body,
-    idempotencyKey,
-    stateChanging: true,
-    opts,
+  throw new TickerAllApiError({
+    status: 403,
+    code: 'SIGNALS_ONLY_MODE',
+    message: SIGNALS_ONLY_ERROR_MESSAGE,
+    outcome: 'not_sent',
   });
 }
 
 export async function modifyTickerAllPosition(
-  accountId: string,
-  ticket: string | number,
-  patch: {
+  _accountId: string,
+  _ticket: string | number,
+  _patch: {
     stopLoss?: number | null;
     takeProfit?: number | null;
   },
-  idempotencyKey: string,
-  opts?: TickerAllExecutionOptions
+  _idempotencyKey: string,
+  _opts?: TickerAllExecutionOptions
 ): Promise<TickerAllModifyPositionResponse> {
-  const body: Record<string, unknown> = {};
-  if (patch.stopLoss !== undefined) body.stopLoss = patch.stopLoss;
-  if (patch.takeProfit !== undefined) body.takeProfit = patch.takeProfit;
-  return tickerAllRequest<TickerAllModifyPositionResponse>({
-    method: 'PATCH',
-    path: `/v1/accounts/${encodeURIComponent(accountId.trim())}/positions/${encodeURIComponent(String(ticket))}`,
-    body,
-    idempotencyKey,
-    stateChanging: true,
-    opts,
+  throw new TickerAllApiError({
+    status: 403,
+    code: 'SIGNALS_ONLY_MODE',
+    message: SIGNALS_ONLY_ERROR_MESSAGE,
+    outcome: 'not_sent',
   });
 }
 
 export async function closeTickerAllPosition(
-  accountId: string,
-  ticket: string | number,
-  params: {
+  _accountId: string,
+  _ticket: string | number,
+  _params: {
     volume?: number | null;
     idempotencyKey: string;
   },
-  opts?: TickerAllExecutionOptions
+  _opts?: TickerAllExecutionOptions
 ): Promise<TickerAllClosePositionResponse> {
-  const body: Record<string, unknown> | undefined =
-    typeof params.volume === 'number' && Number.isFinite(params.volume) && params.volume > 0
-      ? { volume: params.volume }
-      : undefined;
-
-  return tickerAllRequest<TickerAllClosePositionResponse>({
-    method: 'DELETE',
-    path: `/v1/accounts/${encodeURIComponent(accountId.trim())}/positions/${encodeURIComponent(String(ticket))}`,
-    body,
-    idempotencyKey: params.idempotencyKey,
-    stateChanging: true,
-    opts,
+  throw new TickerAllApiError({
+    status: 403,
+    code: 'SIGNALS_ONLY_MODE',
+    message: SIGNALS_ONLY_ERROR_MESSAGE,
+    outcome: 'not_sent',
   });
 }
 
 export async function closeAllTickerAllPositions(
-  accountId: string,
-  idempotencyKey: string,
-  filter?: { symbol?: string; side?: 'BUY' | 'SELL' },
-  opts?: TickerAllExecutionOptions
+  _accountId: string,
+  _idempotencyKey: string,
+  _filter?: { symbol?: string; side?: 'BUY' | 'SELL' },
+  _opts?: TickerAllExecutionOptions
 ): Promise<TickerAllCloseAllResponse> {
-  const body: Record<string, unknown> = {};
-  if (filter?.symbol) body.symbol = filter.symbol;
-  if (filter?.side) body.side = filter.side;
-  return tickerAllRequest<TickerAllCloseAllResponse>({
-    method: 'POST',
-    path: `/v1/accounts/${encodeURIComponent(accountId.trim())}/positions/close-all`,
-    body: Object.keys(body).length > 0 ? body : undefined,
-    idempotencyKey,
-    stateChanging: true,
-    opts,
+  throw new TickerAllApiError({
+    status: 403,
+    code: 'SIGNALS_ONLY_MODE',
+    message: SIGNALS_ONLY_ERROR_MESSAGE,
+    outcome: 'not_sent',
   });
 }
 
@@ -1130,104 +1094,10 @@ export function validateExecutionGate(params: {
     ''
   ).trim();
 
-  if (cfg.tradingMode === 'SIGNALS_ONLY') {
-    return { allowed: false, reason: 'Trading mode is SIGNALS_ONLY (signals logged without placing orders)' };
-  }
-  if (cfg.tradingRunState !== 'RUNNING') {
-    return { allowed: false, reason: `Trading halted: run state is ${cfg.tradingRunState}` };
-  }
-  if (isWeekend) {
-    return { allowed: false, reason: 'Market closed (Weekend)' };
-  }
-  if (!feedConnected) {
-    return { allowed: false, reason: 'TickerAll master feed disconnected — auto-execution blocked' };
-  }
-  if (!user.autoTradeEnabled) {
-    return { allowed: false, reason: 'User auto-trade switch is disabled' };
-  }
-  if (!allowLiveByEnv && user.accountType === 'Live') {
-    return {
-      allowed: false,
-      reason:
-        'Demo-Only Safety Lock active: Live MT5 auto-execution is disabled in Phase 1 (XM Demo only)',
-    };
-  }
-  if (cfg.demoOnlyMode && !cfg.liveTradingAuthorized && user.accountType === 'Live') {
-    return {
-      allowed: false,
-      reason: 'Demo-Only Safety Lock active: Live MT5 auto-execution requires explicit Live Authorization',
-    };
-  }
-  if (
-    xmDemoOnly &&
-    !tickerAllOptions?.accountNumber &&
-    !tickerAllOptions?.accountId &&
-    user.mt5Login?.trim() &&
-    user.mt5Login.trim() !== xmDemoOnly
-  ) {
-    return {
-      allowed: false,
-      reason: `Phase 1 Demo Lock: Only XM Demo account #${xmDemoOnly} is authorized for TickerAll execution`,
-    };
-  }
-  if (signal.action !== 'BUY' && signal.action !== 'SELL') {
-    return { allowed: false, reason: 'No active BUY/SELL signal' };
-  }
-  if (signal.action === 'BUY' && !cfg.allowBuy) {
-    return { allowed: false, reason: 'BUY direction disabled in strategy controls' };
-  }
-  if (signal.action === 'SELL' && !cfg.allowSell) {
-    return { allowed: false, reason: 'SELL direction disabled in strategy controls' };
-  }
-  if (typeof user.equity !== 'number' || !Number.isFinite(user.equity) || user.equity <= 0) {
-    return { allowed: false, reason: 'Account equity unavailable — refusing to place order' };
-  }
-  if (signal.expiresAt) {
-    const expMs = Date.parse(signal.expiresAt);
-    if (Number.isFinite(expMs) && nowMs > expMs) {
-      return { allowed: false, reason: 'Signal expired before order dispatch' };
-    }
-  }
-
-  const effectiveSymbol = signal.symbol || symbolSpec?.symbol || cfg.xauusdSymbol || 'XAUUSD';
-  const isGold = isGoldLikeSymbol(effectiveSymbol);
-
-  const digits = isGold
-    ? symbolSpec?.digits ?? latestTick?.digits ?? 2
-    : inferSymbolDigits(effectiveSymbol);
-  const singleReferencePrice = isGold
-    ? latestMarketPrice ?? (latestTick?.last && latestTick.last > 0 ? roundToDigits(latestTick.last, digits) : signal.entry)
-    : signal.entry;
-
-  if (
-    isGold &&
-    singleReferencePrice !== null &&
-    signal.entry !== null &&
-    Number.isFinite(singleReferencePrice)
-  ) {
-    const pointSize = symbolSpec?.pointSize ?? latestTick?.pointSize ?? 0.01;
-    const maxDevPrice = cfg.maxEntryDeviationPips * Math.max(pointSize * 10, 0.01);
-    if (Math.abs(singleReferencePrice - signal.entry) > maxDevPrice) {
-      return {
-        allowed: false,
-        reason: `Current Gold price (${singleReferencePrice.toFixed(digits)}) moved beyond max deviation ($${maxDevPrice.toFixed(2)}) from $${signal.entry.toFixed(digits)}`,
-      };
-    }
-  }
-  if (
-    signal.id &&
-    (user.tradeLog ?? []).some((t) => t.status === 'OPEN' && t.signalId === signal.id)
-  ) {
-    return {
-      allowed: false,
-      reason: 'Duplicate signal ID: open position already active for this setup',
-    };
-  }
-  if (!signal.suggestedLots || signal.suggestedLots < 0.01) {
-    return { allowed: false, reason: 'Invalid calculated position volume' };
-  }
-
-  return { allowed: true, reason: null };
+  return {
+    allowed: false,
+    reason: SIGNALS_ONLY_ERROR_MESSAGE,
+  };
 }
 
 export async function executeTradeViaTickerAllAdapter(params: {
@@ -1887,150 +1757,11 @@ export async function closeAllPositionsSafely(params: {
     digits = 2,
     tickerAllOptions,
   } = params;
-  if (!confirm) {
-    return {
-      ok: false,
-      closedCount: 0,
-      message: 'Explicit user confirmation required to close all open positions.',
-    };
-  }
-
-  const sessionRes = await ensureXmDemoAccountSession({
-    user,
-    opts: tickerAllOptions,
-  });
-
-  if (sessionRes.ok === false) {
-    return {
-      ok: false,
-      closedCount: 0,
-      message: `Cannot close MT5 positions: ${sessionRes.message}`,
-    };
-  }
-
-  const nowMs = Date.now();
-  const idempKey = generateTickerAllIdempotencyKey([
-    'closeall',
-    user.id,
-    sessionRes.accountId,
-    String(nowMs),
-    Math.random().toString(36).slice(2, 6),
-  ]);
-
-  let closeResp: TickerAllCloseAllResponse;
-  try {
-    closeResp = await closeAllTickerAllPositions(
-      sessionRes.accountId,
-      idempKey,
-      undefined,
-      tickerAllOptions
-    );
-  } catch (err) {
-    if (err instanceof TickerAllApiError && err.code === 'BROKER_ACCOUNT_NOT_HOT' && err.outcome !== 'unknown') {
-      const recon = await ensureXmDemoAccountSession({
-        user,
-        forceReconnect: true,
-        opts: tickerAllOptions,
-      });
-      if (!recon.ok) {
-        return { ok: false, closedCount: 0, message: recon.message };
-      }
-      try {
-        closeResp = await closeAllTickerAllPositions(
-          recon.accountId,
-          idempKey,
-          undefined,
-          tickerAllOptions
-        );
-      } catch (retryErr) {
-        return {
-          ok: false,
-          closedCount: 0,
-          message: retryErr instanceof Error ? retryErr.message : 'TickerAll close-all failed',
-        };
-      }
-    } else {
-      return {
-        ok: false,
-        closedCount: 0,
-        message: err instanceof Error ? err.message : 'TickerAll close-all failed',
-      };
-    }
-  }
-
-  const nowIso = new Date(nowMs).toISOString();
-  const results = Array.isArray(closeResp.results) ? closeResp.results : [];
-  let closedCount = 0;
-  let failedCount = 0;
-
-  for (const item of results) {
-    if (item.status === 'ok' && item.closed !== false) {
-      closedCount += 1;
-      const ticketStr = String(item.ticket);
-      const linkedOrder = (user.tradeOrders ?? []).find(
-        (o) =>
-          (o.brokerTicket !== undefined && o.brokerTicket !== null && String(o.brokerTicket) === ticketStr) ||
-          o.brokerOrderId === ticketStr
-      );
-      const trade = (user.tradeLog ?? []).find(
-        (t) =>
-          t.status === 'OPEN' &&
-          ((linkedOrder && (t.orderId === linkedOrder.id || t.signalId === linkedOrder.signalId)) ||
-            (t.notes && t.notes.includes(`#${ticketStr}`)))
-      );
-      const realizedPnl = round2((item.profit ?? 0) + (item.swap ?? 0) + (item.commission ?? 0));
-      if (linkedOrder) {
-        if (typeof item.closePrice === 'number') linkedOrder.closePrice = item.closePrice;
-        linkedOrder.realizedProfit = realizedPnl;
-      }
-      if (trade) {
-        trade.status = 'CLOSED';
-        trade.closedAt = item.dealTicket ? nowIso : nowIso;
-        trade.exitPrice =
-          typeof item.closePrice === 'number' && Number.isFinite(item.closePrice)
-            ? roundToDigits(item.closePrice, digits)
-            : trade.entry;
-        trade.pnlDollars = realizedPnl;
-        trade.notes = `${trade.notes ? `${trade.notes} · ` : ''}Closed via TickerAll Close-All (#${ticketStr})`;
-      }
-    } else {
-      failedCount += 1;
-    }
-  }
-
-  // Fallback if results array was empty but summary.ok > 0 or there were zero broker positions
-  if (results.length === 0 && (closeResp.summary?.ok ?? 0) > 0) {
-    closedCount = closeResp.summary.ok;
-  }
-
-  // Refresh real balance & equity from TickerAll broker account snapshot
-  try {
-    const snap = await getTickerAllAccountSnapshot(sessionRes.accountId, tickerAllOptions);
-    if (snap?.account) {
-      if (typeof snap.account.balance === 'number' && Number.isFinite(snap.account.balance)) {
-        user.balance = round2(snap.account.balance);
-      }
-      if (typeof snap.account.equity === 'number' && Number.isFinite(snap.account.equity)) {
-        user.equity = round2(snap.account.equity);
-      }
-      user.lastBalanceSyncAt = nowIso;
-      user.balanceSyncSource = 'TICKERALL_MT5';
-    }
-  } catch {
-    // Next periodic sync will update balance/equity cleanly
-  }
-
-  const ok = failedCount === 0;
   return {
-    ok,
-    closedCount,
-    failedCount,
-    message:
-      results.length === 0
-        ? 'No open MT5 positions to close on TickerAll.'
-        : failedCount > 0
-          ? `Closed ${closedCount} MT5 position(s); ${failedCount} failed or unconfirmed — check positions.`
-          : `Closed ${closedCount} MT5 position(s) via TickerAll Close-All.`,
+    ok: false,
+    closedCount: 0,
+    failedCount: 0,
+    message: SIGNALS_ONLY_ERROR_MESSAGE,
   };
 }
 
