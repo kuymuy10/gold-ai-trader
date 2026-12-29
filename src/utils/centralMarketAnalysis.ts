@@ -13,6 +13,7 @@ import type {
   EmaStochasticProSnapshot,
   HowToTakeTradeGuide,
   M15Candle,
+  MultiTimeframeAlignment,
   SessionPhase,
   SignalAction,
   SmcAnalysis,
@@ -330,18 +331,17 @@ function classifyOrderBlocks(
     ob: SmcAnalysis['activeBullishObs'][number],
     dir: 'BULLISH' | 'BEARISH'
   ): CentralOrderBlockItem => {
-    const later = closed.filter((c) => c.openTimeMs > ob.openTimeMs);
-    const invalidated = later.some((c) =>
-      dir === 'BULLISH' ? c.close < ob.low : c.close > ob.high
-    );
-    const touched = later.some((c) =>
-      dir === 'BULLISH' ? c.low <= ob.high && c.low >= ob.low : c.high >= ob.low && c.high <= ob.high
-    );
-    const status: CentralOrderBlockItem['status'] = invalidated
-      ? 'INVALIDATED'
-      : touched
-        ? 'MITIGATED'
-        : 'FRESH';
+    let status: CentralOrderBlockItem['status'];
+    if (ob.status === 'FRESH' || ob.status === 'MITIGATED' || ob.status === 'INVALIDATED') {
+      status = ob.status;
+    } else {
+      const later = closed.filter((c) => c.openTimeMs > ob.openTimeMs);
+      const invalidated = later.some((c) => (dir === 'BULLISH' ? c.close < ob.low : c.close > ob.high));
+      const touched =
+        !invalidated &&
+        (ob.mitigated || later.some((c) => c.low <= ob.high && c.high >= ob.low));
+      status = invalidated ? 'INVALIDATED' : touched ? 'MITIGATED' : 'FRESH';
+    }
     return {
       direction: dir,
       high: ob.high,
@@ -358,9 +358,11 @@ function classifyOrderBlocks(
     };
   };
 
+  const bullList = smc.allBullishObs ?? smc.activeBullishObs;
+  const bearList = smc.allBearishObs ?? smc.activeBearishObs;
   return {
-    bullishObs: smc.activeBullishObs.map((ob) => mapOb(ob, 'BULLISH')),
-    bearishObs: smc.activeBearishObs.map((ob) => mapOb(ob, 'BEARISH')),
+    bullishObs: bullList.map((ob) => mapOb(ob, 'BULLISH')),
+    bearishObs: bearList.map((ob) => mapOb(ob, 'BEARISH')),
   };
 }
 
@@ -376,7 +378,7 @@ function classifyFvgs(
   ): CentralFvgItem => {
     const span = Math.max(0.01, fvg.top - fvg.bottom);
     const later = closed.filter((c) => c.openTimeMs > fvg.openTimeMs);
-    let maxFill = 0;
+    let maxFill = typeof fvg.fillPct === 'number' ? fvg.fillPct / 100 : 0;
     for (const c of later) {
       if (dir === 'BULLISH' && c.low < fvg.top) {
         const depth = Math.min(fvg.top - c.low, span);
@@ -388,7 +390,7 @@ function classifyFvgs(
     }
     const fillPct = Math.round(Math.min(1, Math.max(0, maxFill)) * 100);
     const status: CentralFvgItem['status'] =
-      fillPct >= 95 ? 'FILLED' : fillPct >= 10 ? 'PARTIALLY_FILLED' : 'OPEN';
+      fvg.status ?? (fillPct >= 95 ? 'FILLED' : fillPct >= 10 ? 'PARTIALLY_FILLED' : 'OPEN');
     return {
       direction: dir,
       top: fvg.top,
@@ -400,9 +402,136 @@ function classifyFvgs(
     };
   };
 
+  const bullList = smc.allBullishFvgs ?? smc.activeBullishFvgs;
+  const bearList = smc.allBearishFvgs ?? smc.activeBearishFvgs;
   return {
-    bullishFvgs: smc.activeBullishFvgs.map((f) => mapFvg(f, 'BULLISH')),
-    bearishFvgs: smc.activeBearishFvgs.map((f) => mapFvg(f, 'BEARISH')),
+    bullishFvgs: bullList.map((f) => mapFvg(f, 'BULLISH')),
+    bearishFvgs: bearList.map((f) => mapFvg(f, 'BEARISH')),
+  };
+}
+
+export function buildMultiTimeframeAlignment(params: {
+  emaAnalysis: EmaStochasticProSnapshot;
+  emaH1: CentralEmaTimeframeAnalysis;
+  emaM15: CentralEmaTimeframeAnalysis;
+  smc: SmcAnalysis;
+  signal: TradeSignal;
+  disagreeingFactors: string[];
+  feedConnected: boolean;
+}): MultiTimeframeAlignment {
+  const { emaAnalysis, emaH1, emaM15, smc, signal, disagreeingFactors, feedConnected } = params;
+
+  const h1Bias: MultiTimeframeAlignment['h1Bias'] = !emaH1.available
+    ? 'UNAVAILABLE'
+    : emaAnalysis.h1.emaBias === 'BULLISH'
+      ? 'BULLISH'
+      : emaAnalysis.h1.emaBias === 'BEARISH'
+        ? 'BEARISH'
+        : emaAnalysis.h1.emaBias === 'CHOP'
+          ? 'CHOP'
+          : 'SIDEWAYS';
+  const h1Confirmed = h1Bias === 'BULLISH' || h1Bias === 'BEARISH';
+
+  const m15EmaDir = !emaM15.available
+    ? 'UNAVAILABLE'
+    : emaAnalysis.m15.emaBias === 'BULLISH'
+      ? 'BULLISH'
+      : emaAnalysis.m15.emaBias === 'BEARISH'
+        ? 'BEARISH'
+        : 'NEUTRAL';
+  const m15BullSmc = smc.bullishSetupPresent && smc.trendStructure !== 'BEARISH';
+  const m15BearSmc = smc.bearishSetupPresent && smc.trendStructure !== 'BULLISH';
+
+  let m15Setup: MultiTimeframeAlignment['m15Setup'] = 'NO_SETUP';
+  if (!emaM15.available) {
+    m15Setup = 'UNAVAILABLE';
+  } else if (
+    (h1Bias === 'BULLISH' && (m15EmaDir === 'BEARISH' || smc.trendStructure === 'BEARISH')) ||
+    (h1Bias === 'BEARISH' && (m15EmaDir === 'BULLISH' || smc.trendStructure === 'BULLISH'))
+  ) {
+    m15Setup = 'CONFLICT';
+  } else if (m15EmaDir === 'BULLISH' && m15BullSmc) {
+    m15Setup = 'BULLISH';
+  } else if (m15EmaDir === 'BEARISH' && m15BearSmc) {
+    m15Setup = 'BEARISH';
+  }
+  const m15Confirmed = m15Setup === 'BULLISH' || m15Setup === 'BEARISH';
+
+  const m5BullCandle = emaAnalysis.confirmationCandle === 'BULLISH_CLOSE';
+  const m5BearCandle = emaAnalysis.confirmationCandle === 'BEARISH_CLOSE';
+  let m5Entry: MultiTimeframeAlignment['m5Entry'] = 'WAITING';
+  if (emaAnalysis.m5.barsCount < 30) {
+    m5Entry = 'UNAVAILABLE';
+  } else if (signal.action === 'BUY') {
+    m5Entry = 'BULLISH';
+  } else if (signal.action === 'SELL') {
+    m5Entry = 'BEARISH';
+  } else if (m15Setup === 'BULLISH' && emaAnalysis.pullbackToEma !== 'NONE' && m5BullCandle && emaAnalysis.m5.stochCross === 'BULLISH_CROSS') {
+    m5Entry = 'BULLISH';
+  } else if (m15Setup === 'BEARISH' && emaAnalysis.pullbackToEma !== 'NONE' && m5BearCandle && emaAnalysis.m5.stochCross === 'BEARISH_CROSS') {
+    m5Entry = 'BEARISH';
+  }
+  const m5Confirmed = signal.action === 'BUY' || signal.action === 'SELL';
+
+  const rejectionReasons: string[] = [];
+  if (!feedConnected) rejectionReasons.push('Live TickerAll price feed is disconnected.');
+  if (h1Bias === 'UNAVAILABLE' || m15Setup === 'UNAVAILABLE' || m5Entry === 'UNAVAILABLE') {
+    rejectionReasons.push('Insufficient completed H1/M15/M5 candles for non-repainting validation.');
+  }
+  if (m15Setup === 'CONFLICT') {
+    rejectionReasons.push(`H1 (${h1Bias}) and M15 (${m15EmaDir} / SMC ${smc.trendStructure}) conflict — WAIT.`);
+  } else if (h1Bias === 'CHOP' || h1Bias === 'SIDEWAYS') {
+    rejectionReasons.push(`H1 primary bias is ${h1Bias} — waiting for clear directional trend.`);
+  }
+  if (h1Confirmed && m15Setup === 'NO_SETUP') {
+    if (m15EmaDir === h1Bias && !m15BullSmc && !m15BearSmc) {
+      rejectionReasons.push('Isolated EMA crossover ignored — M15 SMC confirmation (BOS/CHoCH/sweep/zone) is required.');
+    } else {
+      rejectionReasons.push(`M15 has not confirmed a valid ${h1Bias} setup on completed candles yet.`);
+    }
+  }
+  if (h1Confirmed && m15Confirmed && m15Setup === h1Bias && !m5Confirmed) {
+    rejectionReasons.push(
+      `M15 confirms ${m15Setup} setup, waiting for M5 entry confirmation (${emaAnalysis.pullbackToEma === 'NONE' ? 'EMA21 pullback missing' : `pullback ${emaAnalysis.pullbackToEma}`}, close: ${emaAnalysis.confirmationCandle}, Stoch: ${emaAnalysis.m5.stochCross}).`
+    );
+  }
+  if (signal.blockReason && !rejectionReasons.some((r) => r.includes(signal.blockReason!))) {
+    rejectionReasons.push(signal.blockReason);
+  }
+  for (const d of disagreeingFactors) {
+    if (!rejectionReasons.includes(d)) rejectionReasons.push(d);
+  }
+
+  let overallAlignment: MultiTimeframeAlignment['overallAlignment'] = 'WAIT_INCOMPLETE';
+  let alignedLabel = 'WAIT — Incomplete alignment';
+  if (signal.action === 'BUY' && h1Bias === 'BULLISH' && m15Setup === 'BULLISH') {
+    overallAlignment = 'ALIGNED_BULLISH';
+    alignedLabel = 'H1 + M15 + M5 Aligned BULLISH';
+  } else if (signal.action === 'SELL' && h1Bias === 'BEARISH' && m15Setup === 'BEARISH') {
+    overallAlignment = 'ALIGNED_BEARISH';
+    alignedLabel = 'H1 + M15 + M5 Aligned BEARISH';
+  } else if (m15Setup === 'CONFLICT') {
+    overallAlignment = 'H1_M15_CONFLICT';
+    alignedLabel = 'WAIT — H1 & M15 Conflict';
+  } else if (h1Confirmed && m15Confirmed && m15Setup === h1Bias && !m5Confirmed) {
+    overallAlignment = 'WAITING_M5_ENTRY';
+    alignedLabel = `WAIT — M15 ${m15Setup}, Awaiting M5 Entry`;
+  }
+
+  return {
+    h1Bias,
+    h1Confirmed,
+    h1Summary: `H1 Primary Bias: ${h1Bias} (EMA 21/50/200 slope: ${emaAnalysis.h1.ema50Slope ?? 'FLAT'})`,
+    m15Setup,
+    m15Confirmed,
+    m15Summary: `M15 Setup: ${m15Setup.replace(/_/g, ' ')} · SMC ${smc.trendStructure}${smc.lastBos ? ` (${smc.lastBos.type})` : ''}${smc.lastSweep ? ` · ${smc.lastSweep.label}` : ''}`,
+    m5Entry,
+    m5Confirmed,
+    m5Summary: `M5 Entry: ${m5Entry} · Pullback ${emaAnalysis.pullbackToEma} · Close ${emaAnalysis.confirmationCandle} · Stoch ${emaAnalysis.m5.stochCross}`,
+    overallAlignment,
+    alignedLabel,
+    rejectionReasons: signal.action === 'BUY' || signal.action === 'SELL' ? [] : rejectionReasons,
+    completedCandlesOnly: true,
   };
 }
 
@@ -957,12 +1086,23 @@ export function buildComprehensiveMarketAnalysis(params: {
       ? potentialTargets.map((t) => `${t.label} ${t.side} @ $${t.price.toFixed(spec.digits)}`).join(' · ')
       : 'No confirmed liquidity target available yet.';
 
+  const multiTimeframeAlignment = buildMultiTimeframeAlignment({
+    emaAnalysis,
+    emaH1,
+    emaM15,
+    smc,
+    signal: { ...signal, action: finalAction },
+    disagreeingFactors,
+    feedConnected,
+  });
+
   const whatToWaitFor =
     confirmationsSufficient
       ? `Setup is confirmed. Only enter inside ${entryZoneMin !== null ? `$${entryZoneMin.toFixed(spec.digits)}–$${entryZoneMax?.toFixed(spec.digits)}` : 'the entry zone'} and respect the Stop Loss.`
-      : disagreeingFactors[0] ||
+      : multiTimeframeAlignment.rejectionReasons[0] ||
+        disagreeingFactors[0] ||
         signal.blockReason ||
-        'Wait for H1 + M15 EMAs, SMC structure, and Stochastic/RSI momentum to line up on closed candles.';
+        'Wait for H1 + M15 EMAs, SMC structure, and M5 entry confirmation on closed candles.';
 
   return {
     generatedAt: new Date(nowMs).toISOString(),
@@ -1018,19 +1158,27 @@ export function buildComprehensiveMarketAnalysis(params: {
       available: obs.bullishObs.length > 0 || obs.bearishObs.length > 0,
       bullishObs: obs.bullishObs,
       bearishObs: obs.bearishObs,
-      plainSummary:
-        obs.bullishObs.length + obs.bearishObs.length === 0
-          ? 'No active Order Blocks currently detected on closed candles.'
-          : `Detected ${obs.bullishObs.length} bullish and ${obs.bearishObs.length} bearish Order Block zone(s).`,
+      plainSummary: (() => {
+        const all = [...obs.bullishObs, ...obs.bearishObs];
+        if (all.length === 0) return 'No active Order Blocks currently detected on closed candles.';
+        const fresh = all.filter((o) => o.status === 'FRESH').length;
+        const mit = all.filter((o) => o.status === 'MITIGATED').length;
+        const inv = all.filter((o) => o.status === 'INVALIDATED').length;
+        return `Tracking ${all.length} Order Block(s): ${fresh} fresh, ${mit} mitigated, ${inv} invalidated (isolated OBs never trigger signals).`;
+      })(),
     },
     fvgAnalysis: {
       available: fvgs.bullishFvgs.length > 0 || fvgs.bearishFvgs.length > 0,
       bullishFvgs: fvgs.bullishFvgs,
       bearishFvgs: fvgs.bearishFvgs,
-      plainSummary:
-        fvgs.bullishFvgs.length + fvgs.bearishFvgs.length === 0
-          ? 'No active Fair Value Gaps currently open.'
-          : `Tracking ${fvgs.bullishFvgs.length} bullish and ${fvgs.bearishFvgs.length} bearish FVG imbalance zone(s).`,
+      plainSummary: (() => {
+        const all = [...fvgs.bullishFvgs, ...fvgs.bearishFvgs];
+        if (all.length === 0) return 'No active Fair Value Gaps currently open.';
+        const open = all.filter((f) => f.status === 'OPEN').length;
+        const part = all.filter((f) => f.status === 'PARTIALLY_FILLED').length;
+        const filled = all.filter((f) => f.status === 'FILLED').length;
+        return `Tracking ${all.length} FVG zone(s): ${open} open, ${part} partially filled, ${filled} filled (mitigated).`;
+      })(),
     },
     emaAnalysis: {
       h1: emaH1,
@@ -1096,18 +1244,18 @@ export function buildComprehensiveMarketAnalysis(params: {
           ? `BUY Setup Confirmed (${conf.score}/100 confirmations)`
           : finalAction === 'SELL'
             ? `SELL Setup Confirmed (${conf.score}/100 confirmations)`
-            : 'WAIT — Insufficient Confirmations',
+            : multiTimeframeAlignment.alignedLabel,
       currentDirection:
         marketBias === 'UNAVAILABLE'
           ? 'Unavailable (warming up candles)'
-          : `${marketBias} (H1: ${emaH1.alignment.replace('_', ' ')}, M15: ${emaM15.alignment.replace('_', ' ')})`,
+          : `${marketBias} (H1: ${multiTimeframeAlignment.h1Bias}, M15: ${multiTimeframeAlignment.m15Setup.replace(/_/g, ' ')}, M5: ${multiTimeframeAlignment.m5Entry})`,
       actionToTake:
         aiVerdictOverride?.summary ||
         (finalAction === 'BUY'
           ? `Look for a manual BUY inside the entry zone with SL at $${signal.stop?.toFixed(spec.digits) ?? '—'}.`
           : finalAction === 'SELL'
             ? `Look for a manual SELL inside the entry zone with SL at $${signal.stop?.toFixed(spec.digits) ?? '—'}.`
-            : 'Do not enter a trade right now. Protect your capital and wait for full alignment.'),
+            : 'Do not enter a trade right now. Protect your capital and wait for full H1 + M15 + M5 alignment.'),
       liquidityTarget: liquidityTargetText,
       structureSummary: `${smc.trendStructure}${smc.lastBos ? ` · Last BOS: ${smc.lastBos.type} @ $${smc.lastBos.price.toFixed(2)}` : ''}`,
       emaSummary: `H1 ${emaH1.alignment.replace('_', ' ')} / M15 ${emaM15.alignment.replace('_', ' ')}`,
@@ -1117,5 +1265,6 @@ export function buildComprehensiveMarketAnalysis(params: {
       source: aiVerdictOverride?.source ?? 'DETERMINISTIC_ENGINE',
       updatedAt: new Date(nowMs).toISOString(),
     },
+    multiTimeframeAlignment,
   };
 }

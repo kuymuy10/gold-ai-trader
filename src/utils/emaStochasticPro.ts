@@ -629,8 +629,12 @@ export function analyzeSmc(
       swingLows: [],
       activeBullishObs: [],
       activeBearishObs: [],
+      allBullishObs: [],
+      allBearishObs: [],
       activeBullishFvgs: [],
       activeBearishFvgs: [],
+      allBullishFvgs: [],
+      allBearishFvgs: [],
       dealingRangeHigh: null,
       dealingRangeLow: null,
       equilibriumPrice: null,
@@ -697,8 +701,8 @@ export function analyzeSmc(
   let trendStructure: 'BULLISH' | 'BEARISH' | 'RANGING' = 'RANGING';
   let lastBos: SmcStructureEvent | null = null;
   let lastChoch: SmcStructureEvent | null = null;
-  const rawBullObs: SmcOrderBlock[] = [];
-  const rawBearObs: SmcOrderBlock[] = [];
+  const rawBullObs: Array<{ ob: SmcOrderBlock; createdAtMs: number }> = [];
+  const rawBearObs: Array<{ ob: SmcOrderBlock; createdAtMs: number }> = [];
 
   let activeHighTarget: SmcSwingPoint | null = null;
   let activeLowTarget: SmcSwingPoint | null = null;
@@ -734,12 +738,15 @@ export function analyzeSmc(
       for (let b = i - 1; b >= Math.max(0, activeHighTarget.index - 2); b -= 1) {
         if (candles[b].close < candles[b].open) {
           rawBullObs.push({
-            direction: 'BULLISH',
-            high: round2(candles[b].high),
-            low: round2(candles[b].low),
-            openTimeMs: candles[b].openTimeMs,
-            timeLusaka: candles[b].closeTimeLusaka,
-            mitigated: false,
+            ob: {
+              direction: 'BULLISH',
+              high: round2(candles[b].high),
+              low: round2(candles[b].low),
+              openTimeMs: candles[b].openTimeMs,
+              timeLusaka: candles[b].closeTimeLusaka,
+              mitigated: false,
+            },
+            createdAtMs: bar.openTimeMs,
           });
           break;
         }
@@ -761,12 +768,15 @@ export function analyzeSmc(
       for (let b = i - 1; b >= Math.max(0, activeLowTarget.index - 2); b -= 1) {
         if (candles[b].close > candles[b].open) {
           rawBearObs.push({
-            direction: 'BEARISH',
-            high: round2(candles[b].high),
-            low: round2(candles[b].low),
-            openTimeMs: candles[b].openTimeMs,
-            timeLusaka: candles[b].closeTimeLusaka,
-            mitigated: false,
+            ob: {
+              direction: 'BEARISH',
+              high: round2(candles[b].high),
+              low: round2(candles[b].low),
+              openTimeMs: candles[b].openTimeMs,
+              timeLusaka: candles[b].closeTimeLusaka,
+              mitigated: false,
+            },
+            createdAtMs: bar.openTimeMs,
           });
           break;
         }
@@ -775,58 +785,89 @@ export function analyzeSmc(
     }
   }
 
-  // Evaluate OB mitigation on subsequent closed candles
-  const activeBullishObs: SmcOrderBlock[] = [];
-  for (const ob of rawBullObs.slice(-5)) {
-    const invalidated = candles.some(
-      (c) => c.openTimeMs > ob.openTimeMs && c.close < ob.low
-    );
-    if (!invalidated) {
-      activeBullishObs.push(ob);
-    }
-  }
-  const activeBearishObs: SmcOrderBlock[] = [];
-  for (const ob of rawBearObs.slice(-5)) {
-    const invalidated = candles.some(
-      (c) => c.openTimeMs > ob.openTimeMs && c.close > ob.high
-    );
-    if (!invalidated) {
-      activeBearishObs.push(ob);
-    }
-  }
+  // Evaluate OB status (FRESH / MITIGATED / INVALIDATED) strictly on closed candles
+  // occurring AFTER the BOS/CHoCH displacement candle (so breakout candle itself does not self-mitigate).
+  const classifyObList = (
+    raw: Array<{ ob: SmcOrderBlock; createdAtMs: number }>,
+    dir: 'BULLISH' | 'BEARISH'
+  ): SmcOrderBlock[] =>
+    raw.slice(-6).map(({ ob, createdAtMs }) => {
+      const later = candles.filter((c) => c.openTimeMs > createdAtMs);
+      const invalidated = later.some((c) =>
+        dir === 'BULLISH' ? c.close < ob.low : c.close > ob.high
+      );
+      const mitigated =
+        !invalidated &&
+        later.some((c) => c.low <= ob.high && c.high >= ob.low);
+      const status: SmcOrderBlock['status'] = invalidated
+        ? 'INVALIDATED'
+        : mitigated
+          ? 'MITIGATED'
+          : 'FRESH';
+      return { ...ob, mitigated, status };
+    });
 
-  // Fair Value Gaps (3-candle imbalances)
-  const activeBullishFvgs: SmcFvgZone[] = [];
-  const activeBearishFvgs: SmcFvgZone[] = [];
+  const allBullishObs = classifyObList(rawBullObs, 'BULLISH');
+  const allBearishObs = classifyObList(rawBearObs, 'BEARISH');
+  const activeBullishObs = allBullishObs.filter((ob) => ob.status !== 'INVALIDATED');
+  const activeBearishObs = allBearishObs.filter((ob) => ob.status !== 'INVALIDATED');
+
+  // Fair Value Gaps (3-candle imbalances) with exact mitigation/fill % on subsequent closed candles
+  const allBullishFvgs: SmcFvgZone[] = [];
+  const allBearishFvgs: SmcFvgZone[] = [];
   for (let i = 2; i < n; i += 1) {
     const c0 = candles[i - 2];
     const c2 = candles[i];
     if (c2.low > c0.high + 0.1) {
-      const mitigated = candles.slice(i + 1).some((c) => c.low <= c0.high);
-      if (!mitigated) {
-        activeBullishFvgs.push({
-          direction: 'BULLISH',
-          top: round2(c2.low),
-          bottom: round2(c0.high),
-          timeLusaka: c2.closeTimeLusaka,
-          openTimeMs: c2.openTimeMs,
-          mitigated: false,
-        });
+      const top = round2(c2.low);
+      const bottom = round2(c0.high);
+      const span = Math.max(0.01, top - bottom);
+      let maxFill = 0;
+      for (let j = i + 1; j < n; j += 1) {
+        if (candles[j].low < top) {
+          maxFill = Math.max(maxFill, Math.min(top - candles[j].low, span) / span);
+        }
       }
+      const fillPct = Math.round(Math.min(1, Math.max(0, maxFill)) * 100);
+      const status: SmcFvgZone['status'] =
+        fillPct >= 95 ? 'FILLED' : fillPct >= 10 ? 'PARTIALLY_FILLED' : 'OPEN';
+      allBullishFvgs.push({
+        direction: 'BULLISH',
+        top,
+        bottom,
+        timeLusaka: c2.closeTimeLusaka,
+        openTimeMs: c2.openTimeMs,
+        mitigated: status !== 'OPEN',
+        status,
+        fillPct,
+      });
     } else if (c2.high < c0.low - 0.1) {
-      const mitigated = candles.slice(i + 1).some((c) => c.high >= c0.low);
-      if (!mitigated) {
-        activeBearishFvgs.push({
-          direction: 'BEARISH',
-          top: round2(c0.low),
-          bottom: round2(c2.high),
-          timeLusaka: c2.closeTimeLusaka,
-          openTimeMs: c2.openTimeMs,
-          mitigated: false,
-        });
+      const top = round2(c0.low);
+      const bottom = round2(c2.high);
+      const span = Math.max(0.01, top - bottom);
+      let maxFill = 0;
+      for (let j = i + 1; j < n; j += 1) {
+        if (candles[j].high > bottom) {
+          maxFill = Math.max(maxFill, Math.min(candles[j].high - bottom, span) / span);
+        }
       }
+      const fillPct = Math.round(Math.min(1, Math.max(0, maxFill)) * 100);
+      const status: SmcFvgZone['status'] =
+        fillPct >= 95 ? 'FILLED' : fillPct >= 10 ? 'PARTIALLY_FILLED' : 'OPEN';
+      allBearishFvgs.push({
+        direction: 'BEARISH',
+        top,
+        bottom,
+        timeLusaka: c2.closeTimeLusaka,
+        openTimeMs: c2.openTimeMs,
+        mitigated: status !== 'OPEN',
+        status,
+        fillPct,
+      });
     }
   }
+  const activeBullishFvgs = allBullishFvgs.filter((f) => f.status !== 'FILLED');
+  const activeBearishFvgs = allBearishFvgs.filter((f) => f.status !== 'FILLED');
 
   // Liquidity Sweep detection in the most recent 10 closed bars against prior confirmed swings
   // False breakouts without rejection close back inside/past swept swing are ignored.
@@ -903,29 +944,38 @@ export function analyzeSmc(
     (f) => lastClose <= f.top + 1.5 && lastClose >= f.bottom - 3.0
   );
 
+  // Never confirm a setup on an isolated Order Block or FVG alone: require structural event
+  // (BOS/CHoCH/liquidity sweep) or aligned market structure alongside zone confluence.
+  const hasBullStructuralConfirm =
+    lastSweep?.direction === 'BULLISH' ||
+    lastBos?.type === 'BOS_BULL' ||
+    lastChoch?.type === 'CHOCH_BULL';
+  const hasBearStructuralConfirm =
+    lastSweep?.direction === 'BEARISH' ||
+    lastBos?.type === 'BOS_BEAR' ||
+    lastChoch?.type === 'CHOCH_BEAR';
+
   const bullishSetupPresent =
-    (lastSweep?.direction === 'BULLISH' ||
-      lastBos?.type === 'BOS_BULL' ||
-      lastChoch?.type === 'CHOCH_BULL' ||
-      latestNearBullOb ||
-      latestNearBullFvg ||
-      (trendStructure === 'BULLISH' && priceZone !== 'PREMIUM'));
+    hasBullStructuralConfirm ||
+    (trendStructure === 'BULLISH' && (latestNearBullOb || latestNearBullFvg || priceZone !== 'PREMIUM'));
 
   const bearishSetupPresent =
-    (lastSweep?.direction === 'BEARISH' ||
-      lastBos?.type === 'BOS_BEAR' ||
-      lastChoch?.type === 'CHOCH_BEAR' ||
-      latestNearBearOb ||
-      latestNearBearFvg ||
-      (trendStructure === 'BEARISH' && priceZone !== 'DISCOUNT'));
+    hasBearStructuralConfirm ||
+    (trendStructure === 'BEARISH' && (latestNearBearOb || latestNearBearFvg || priceZone !== 'DISCOUNT'));
+
+  const freshBullObs = activeBullishObs.filter((o) => o.status === 'FRESH').length;
+  const freshBearObs = activeBearishObs.filter((o) => o.status === 'FRESH').length;
+  const invBullObs = allBullishObs.filter((o) => o.status === 'INVALIDATED').length;
+  const invBearObs = allBearishObs.filter((o) => o.status === 'INVALIDATED').length;
 
   const evidenceSummary: string[] = [];
   evidenceSummary.push(`Structure: ${trendStructure}`);
   if (lastBos) evidenceSummary.push(`${lastBos.type} @ ${lastBos.price.toFixed(2)}`);
   if (lastChoch) evidenceSummary.push(`${lastChoch.type} @ ${lastChoch.price.toFixed(2)}`);
   if (lastSweep) evidenceSummary.push(lastSweep.label);
-  if (activeBullishObs.length > 0) evidenceSummary.push(`${activeBullishObs.length} Bull OB`);
-  if (activeBearishObs.length > 0) evidenceSummary.push(`${activeBearishObs.length} Bear OB`);
+  if (activeBullishObs.length > 0) evidenceSummary.push(`${activeBullishObs.length} Bull OB (${freshBullObs} fresh)`);
+  if (activeBearishObs.length > 0) evidenceSummary.push(`${activeBearishObs.length} Bear OB (${freshBearObs} fresh)`);
+  if (invBullObs + invBearObs > 0) evidenceSummary.push(`${invBullObs + invBearObs} Invalidated OB`);
   if (activeBullishFvgs.length > 0) evidenceSummary.push(`${activeBullishFvgs.length} Bull FVG`);
   if (activeBearishFvgs.length > 0) evidenceSummary.push(`${activeBearishFvgs.length} Bear FVG`);
   evidenceSummary.push(`Zone: ${priceZone} (Eq ${equilibriumPrice.toFixed(2)})`);
@@ -941,8 +991,12 @@ export function analyzeSmc(
     swingLows: swingLows.slice(-8),
     activeBullishObs: activeBullishObs.slice(-4),
     activeBearishObs: activeBearishObs.slice(-4),
+    allBullishObs: allBullishObs.slice(-6),
+    allBearishObs: allBearishObs.slice(-6),
     activeBullishFvgs: activeBullishFvgs.slice(-4),
     activeBearishFvgs: activeBearishFvgs.slice(-4),
+    allBullishFvgs: allBullishFvgs.slice(-6),
+    allBearishFvgs: allBearishFvgs.slice(-6),
     dealingRangeHigh,
     dealingRangeLow,
     equilibriumPrice,
@@ -1374,13 +1428,14 @@ export function evaluateEmaStochasticProSignal(params: {
     m5.ema50 === null || m5.ema200 === null ? true : m5.ema50 < m5.ema200;
 
   // --- SETUP A: BULLISH TREND CONTINUATION BUY (Strict H1 + M15 Agreement + Oversold Stoch + M15 SMC) ---
+  // Require M15 SMC structure not contradicting BUY (never isolated EMA crossover).
   const contBuy_H1 = h1BullAgreed;
-  const contBuy_M15 = m15BullAgreed && m15Smc.bullishSetupPresent;
+  const contBuy_M15 = m15BullAgreed && m15Smc.bullishSetupPresent && m15Smc.trendStructure !== 'BEARISH';
   const contBuy_M5Ema = m5.ema9 !== null && m5.ema21 !== null && m5MacroBullOk;
   const contBuy_Pullback = bullPullbackOk;
   const contBuy_Stoch = bullStochCrossOk;
   const contBuy_Candle = confirmationCandle === 'BULLISH_CLOSE' && m1BuyOk;
-  const contBuy_Smc = m15Smc.bullishSetupPresent && smcZoneBuyOk;
+  const contBuy_Smc = m15Smc.bullishSetupPresent && m15Smc.trendStructure !== 'BEARISH' && smcZoneBuyOk;
   const contBuy_Filter = volatilityOk && notChasingBuy;
 
   const isContBuyPattern =
@@ -1397,13 +1452,14 @@ export function evaluateEmaStochasticProSignal(params: {
     cfg.allowBuy;
 
   // --- SETUP B: BEARISH TREND CONTINUATION SELL (Strict H1 + M15 Agreement + Overbought Stoch + M15 SMC) ---
+  // Require M15 SMC structure not contradicting SELL (never isolated EMA crossover).
   const contSell_H1 = h1BearAgreed;
-  const contSell_M15 = m15BearAgreed && m15Smc.bearishSetupPresent;
+  const contSell_M15 = m15BearAgreed && m15Smc.bearishSetupPresent && m15Smc.trendStructure !== 'BULLISH';
   const contSell_M5Ema = m5.ema9 !== null && m5.ema21 !== null && m5MacroBearOk;
   const contSell_Pullback = bearPullbackOk;
   const contSell_Stoch = bearStochCrossOk;
   const contSell_Candle = confirmationCandle === 'BEARISH_CLOSE' && m1SellOk;
-  const contSell_Smc = m15Smc.bearishSetupPresent && smcZoneSellOk;
+  const contSell_Smc = m15Smc.bearishSetupPresent && m15Smc.trendStructure !== 'BULLISH' && smcZoneSellOk;
   const contSell_Filter = volatilityOk && notChasingSell;
 
   const isContSellPattern =
@@ -1559,6 +1615,10 @@ export function evaluateEmaStochasticProSignal(params: {
   else if (!newsStatus.clear) blockReason = `USD News blackout: ${newsStatus.blockingEvent?.title ?? 'High impact news'}`;
   else if (!volatilityOk) blockReason = `Abnormal ATR volatility ($${m5.atr ?? '—'}) outside safe range ($0.30–$${maxSafeAtr.toFixed(2)})`;
   else if (h1M15Conflict) blockReason = 'H1 & M15 trend conflict — skipping until H1 and M15 agree';
+  else if (h1BullAgreed && m15BullAgreed && !contBuy_M15) blockReason = 'WAIT — M15 SMC structure has not confirmed bullish setup (isolated EMA crossover ignored)';
+  else if (h1BearAgreed && m15BearAgreed && !contSell_M15) blockReason = 'WAIT — M15 SMC structure has not confirmed bearish setup (isolated EMA crossover ignored)';
+  else if (contBuy_H1 && contBuy_M15 && candidateAction === 'WAIT' && !riskReason) blockReason = 'WAIT — M15 confirms bullish setup, awaiting M5 entry confirmation (EMA21 pullback, Stochastic cross, bullish close)';
+  else if (contSell_H1 && contSell_M15 && candidateAction === 'WAIT' && !riskReason) blockReason = 'WAIT — M15 confirms bearish setup, awaiting M5 entry confirmation (EMA21 pullback, Stochastic cross, bearish close)';
   else if (riskReason) blockReason = riskReason;
 
   const displayBull =

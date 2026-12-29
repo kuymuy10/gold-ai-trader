@@ -279,6 +279,40 @@ function SignalCard({
           )}
         </div>
 
+        {/* Multi-Timeframe Alignment (H1 -> M15 -> M5) */}
+        {signal.multiTimeframeAlignment && (
+          <div className="pt-4 border-t border-white/8 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                Multi-Timeframe Alignment (Completed Candles)
+              </span>
+              <span className="text-xs font-mono font-semibold text-[#D4A853]">
+                {signal.multiTimeframeAlignment.alignedLabel}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <div className="rounded bg-[#0B0F17] border border-white/8 px-3 py-2">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400">H1 · Primary Bias</div>
+                <div className={`font-mono font-semibold mt-0.5 ${signal.multiTimeframeAlignment.h1Bias === 'BULLISH' ? 'text-emerald-400' : signal.multiTimeframeAlignment.h1Bias === 'BEARISH' ? 'text-rose-400' : 'text-amber-300'}`}>
+                  {signal.multiTimeframeAlignment.h1Bias}
+                </div>
+              </div>
+              <div className="rounded bg-[#0B0F17] border border-white/8 px-3 py-2">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400">M15 · Structure &amp; Setup</div>
+                <div className={`font-mono font-semibold mt-0.5 ${signal.multiTimeframeAlignment.m15Setup === 'BULLISH' ? 'text-emerald-400' : signal.multiTimeframeAlignment.m15Setup === 'BEARISH' ? 'text-rose-400' : 'text-amber-300'}`}>
+                  {signal.multiTimeframeAlignment.m15Setup.replace(/_/g, ' ')}
+                </div>
+              </div>
+              <div className="rounded bg-[#0B0F17] border border-white/8 px-3 py-2">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400">M5 · Entry Confirmation</div>
+                <div className={`font-mono font-semibold mt-0.5 ${signal.multiTimeframeAlignment.m5Entry === 'BULLISH' ? 'text-emerald-400' : signal.multiTimeframeAlignment.m5Entry === 'BEARISH' ? 'text-rose-400' : 'text-amber-300'}`}>
+                  {signal.multiTimeframeAlignment.m5Entry}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Signal rationale */}
         <div className="pt-4 border-t border-white/8 space-y-2">
           <div className="text-xs font-semibold uppercase tracking-wider text-[#D4A853]">
@@ -660,8 +694,47 @@ export function SignalsDashboardView({
           </div>
           <p className="text-sm text-slate-300 leading-relaxed">
             {analysis?.finalVerdict.whatToWaitFor ??
-              'The central engine only publishes BUY or SELL signals when EMA 9/21/50/200, Stochastic, RSI 14, Smart Money Concepts, and AI confirmation align. EMA crossovers alone never trigger a signal.'}
+              'The central engine only publishes BUY or SELL signals when H1 bias, M15 SMC structure setup, M5 entry confirmation, EMA 9/21/50/200, Stochastic, and RSI 14 align on completed candles. Isolated EMA crossovers or isolated Order Blocks never trigger a signal.'}
           </p>
+          {analysis?.multiTimeframeAlignment && (
+            <div className="space-y-3 pt-2 border-t border-white/8">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="rounded bg-[#0B0F17] border border-white/8 p-3 space-y-1">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">H1 · Primary Bias</div>
+                  <div className={`font-mono font-bold ${analysis.multiTimeframeAlignment.h1Bias === 'BULLISH' ? 'text-emerald-400' : analysis.multiTimeframeAlignment.h1Bias === 'BEARISH' ? 'text-rose-400' : 'text-amber-300'}`}>
+                    {analysis.multiTimeframeAlignment.h1Bias}
+                  </div>
+                  <p className="text-[11px] text-slate-400">{analysis.multiTimeframeAlignment.h1Summary}</p>
+                </div>
+                <div className="rounded bg-[#0B0F17] border border-white/8 p-3 space-y-1">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">M15 · Structure &amp; Setup</div>
+                  <div className={`font-mono font-bold ${analysis.multiTimeframeAlignment.m15Setup === 'BULLISH' ? 'text-emerald-400' : analysis.multiTimeframeAlignment.m15Setup === 'BEARISH' ? 'text-rose-400' : 'text-amber-300'}`}>
+                    {analysis.multiTimeframeAlignment.m15Setup.replace(/_/g, ' ')}
+                  </div>
+                  <p className="text-[11px] text-slate-400">{analysis.multiTimeframeAlignment.m15Summary}</p>
+                </div>
+                <div className="rounded bg-[#0B0F17] border border-white/8 p-3 space-y-1">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">M5 · Entry Confirmation</div>
+                  <div className={`font-mono font-bold ${analysis.multiTimeframeAlignment.m5Entry === 'BULLISH' ? 'text-emerald-400' : analysis.multiTimeframeAlignment.m5Entry === 'BEARISH' ? 'text-rose-400' : 'text-amber-300'}`}>
+                    {analysis.multiTimeframeAlignment.m5Entry}
+                  </div>
+                  <p className="text-[11px] text-slate-400">{analysis.multiTimeframeAlignment.m5Summary}</p>
+                </div>
+              </div>
+              {analysis.multiTimeframeAlignment.rejectionReasons.length > 0 && (
+                <div className="rounded bg-amber-500/8 border border-amber-500/25 p-3 space-y-1 text-xs">
+                  <div className="font-semibold text-amber-300 uppercase tracking-wider text-[10px]">
+                    Reasons for WAIT / Rejection
+                  </div>
+                  <ul className="list-disc list-inside text-amber-100/90 space-y-0.5">
+                    {analysis.multiTimeframeAlignment.rejectionReasons.map((r, idx) => (
+                      <li key={idx}>{r}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
           <div className="flex flex-wrap gap-3 pt-2">
             <button
               type="button"

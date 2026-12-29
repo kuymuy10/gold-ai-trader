@@ -569,7 +569,28 @@ export async function evaluateCentralSignalOnce(params: {
   const stopLoss = centralEval.signal.stop;
   const tp1 = centralEval.signal.tp1;
   const tp2 = centralEval.signal.tp2;
-  const tp3 = centralEval.signal.tp3 ?? null;
+  let tp3 = centralEval.signal.tp3 ?? null;
+  if (
+    tp3 === null &&
+    entryPrice !== null &&
+    stopLoss !== null &&
+    tp2 !== null
+  ) {
+    const slDist = Math.abs(entryPrice - stopLoss);
+    if (slDist > 0.1) {
+      const extRr = 3.5;
+      const fallbackTp3 =
+        finalAction === 'BUY'
+          ? roundToDigits(entryPrice + slDist * extRr, spec.digits)
+          : roundToDigits(entryPrice - slDist * extRr, spec.digits);
+      const structuralTarget = analysis.liquidityAnalysis.potentialTargets.find((t) =>
+        finalAction === 'BUY'
+          ? t.side === 'ABOVE' && t.price > tp2 + slDist * 0.25 && t.price <= entryPrice + slDist * 4.5
+          : t.side === 'BELOW' && t.price < tp2 - slDist * 0.25 && t.price >= entryPrice - slDist * 4.5
+      );
+      tp3 = structuralTarget ? roundToDigits(structuralTarget.price, spec.digits) : fallbackTp3;
+    }
+  }
   const zoneHalf = Math.max(0.5, round2((centralEval.analysis.m5.atr ?? 1.2) * 0.45));
   const entryZoneMin = entryPrice !== null ? roundToDigits(entryPrice - zoneHalf, spec.digits) : null;
   const entryZoneMax = entryPrice !== null ? roundToDigits(entryPrice + zoneHalf, spec.digits) : null;
@@ -577,7 +598,7 @@ export async function evaluateCentralSignalOnce(params: {
   const conf = buildConfidenceBreakdown({
     emaAnalysis: centralEval.analysis,
     rsiM15: analysis.momentumAndVolatility.rsi14M15,
-    signal: { ...centralEval.signal, action: finalAction },
+    signal: { ...centralEval.signal, action: finalAction, tp3 },
     targetDirection: finalAction,
     cfg,
   });
@@ -638,7 +659,7 @@ export async function evaluateCentralSignalOnce(params: {
         timestamp: nowIso,
         lusakaTime: clk.timeLusaka,
         price: entryPrice,
-        note: `Central ${finalAction} signal generated from EMA 9/21/50/200 + Stochastic + RSI 14 + SMC${aiDecision.source === 'GEMINI_AI' ? ' + Gemini AI' : ''}.`,
+        note: `Central ${finalAction} signal generated from H1+M15+M5 alignment, EMA 9/21/50/200, Stochastic, RSI 14, and SMC${aiDecision.source === 'GEMINI_AI' ? ' + Gemini AI' : ''}.`,
       },
     ],
     rationale:
@@ -663,6 +684,7 @@ export async function evaluateCentralSignalOnce(params: {
     closedOutcome: 'OPEN',
     achievedR: null,
     reviewReason: null,
+    multiTimeframeAlignment: analysis.multiTimeframeAlignment,
     telegramDelivery: createEmptyChannelDeliveryState(),
     auditLog: [],
   };
@@ -688,7 +710,7 @@ export async function evaluateCentralSignalOnce(params: {
       signalId: newSig.id,
       instrument: newSig.instrument,
       title: `New ${finalAction} Signal: ${newSig.instrument}`,
-      message: `${finalAction} ${newSig.instrument} · Entry $${entryPrice?.toFixed(2) ?? '—'} (Zone $${entryZoneMin?.toFixed(2) ?? '—'}–$${entryZoneMax?.toFixed(2) ?? '—'}) · SL $${stopLoss?.toFixed(2) ?? '—'} · TP1 $${tp1?.toFixed(2) ?? '—'} · TP2 $${tp2?.toFixed(2) ?? '—'} · Confirmations ${conf.score}/100`,
+      message: `${finalAction} ${newSig.instrument} · Entry $${entryPrice?.toFixed(2) ?? '—'} (Zone $${entryZoneMin?.toFixed(2) ?? '—'}–$${entryZoneMax?.toFixed(2) ?? '—'}) · SL $${stopLoss?.toFixed(2) ?? '—'} · TP1 $${tp1?.toFixed(2) ?? '—'} · TP2 $${tp2?.toFixed(2) ?? '—'} · TP3 $${tp3?.toFixed(2) ?? '—'} · Confirmations ${conf.score}/100`,
       severity: finalAction === 'BUY' ? 'SUCCESS' : 'WARNING',
       nowMs,
     });

@@ -223,6 +223,12 @@ export function formatTelegramSignalMessage(
     `• SMC (BOS/CHoCH/Sweep/FVG): ${safeSmc}`,
     `• AI Confirmation: ${safeAi}`,
   ];
+  if (signal.multiTimeframeAlignment) {
+    const mtf = signal.multiTimeframeAlignment;
+    lines.push(
+      `• Timeframe Alignment: H1 ${escapeTelegramHtml(mtf.h1Bias)} / M15 ${escapeTelegramHtml(mtf.m15Setup.replace(/_/g, ' '))} / M5 ${escapeTelegramHtml(mtf.m5Entry)}`
+    );
+  }
   if (signal.invalidationReason) {
     lines.push('', `<b>Invalidation:</b> ${escapeTelegramHtml(signal.invalidationReason)}`);
   }

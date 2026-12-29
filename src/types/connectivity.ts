@@ -504,6 +504,8 @@ export interface SmcFvgZone {
   timeLusaka: string;
   openTimeMs: number;
   mitigated: boolean;
+  status?: 'OPEN' | 'PARTIALLY_FILLED' | 'FILLED';
+  fillPct?: number;
 }
 
 export interface SmcOrderBlock {
@@ -513,6 +515,7 @@ export interface SmcOrderBlock {
   openTimeMs: number;
   timeLusaka: string;
   mitigated: boolean;
+  status?: 'FRESH' | 'MITIGATED' | 'INVALIDATED';
 }
 
 export interface SmcLiquiditySweep {
@@ -536,8 +539,12 @@ export interface SmcAnalysis {
   swingLows: SmcSwingPoint[];
   activeBullishObs: SmcOrderBlock[];
   activeBearishObs: SmcOrderBlock[];
+  allBullishObs?: SmcOrderBlock[];
+  allBearishObs?: SmcOrderBlock[];
   activeBullishFvgs: SmcFvgZone[];
   activeBearishFvgs: SmcFvgZone[];
+  allBullishFvgs?: SmcFvgZone[];
+  allBearishFvgs?: SmcFvgZone[];
   dealingRangeHigh: number | null;
   dealingRangeLow: number | null;
   equilibriumPrice: number | null;
@@ -1586,6 +1593,28 @@ export interface CentralMarketAnalysisSnapshot {
     source: 'GEMINI_AI' | 'DETERMINISTIC_ENGINE';
     updatedAt: string;
   };
+  multiTimeframeAlignment?: MultiTimeframeAlignment;
+}
+
+export interface MultiTimeframeAlignment {
+  h1Bias: 'BULLISH' | 'BEARISH' | 'SIDEWAYS' | 'CHOP' | 'UNAVAILABLE';
+  h1Confirmed: boolean;
+  h1Summary: string;
+  m15Setup: 'BULLISH' | 'BEARISH' | 'CONFLICT' | 'NO_SETUP' | 'UNAVAILABLE';
+  m15Confirmed: boolean;
+  m15Summary: string;
+  m5Entry: 'BULLISH' | 'BEARISH' | 'WAITING' | 'UNAVAILABLE';
+  m5Confirmed: boolean;
+  m5Summary: string;
+  overallAlignment:
+    | 'ALIGNED_BULLISH'
+    | 'ALIGNED_BEARISH'
+    | 'H1_M15_CONFLICT'
+    | 'WAITING_M5_ENTRY'
+    | 'WAIT_INCOMPLETE';
+  alignedLabel: string;
+  rejectionReasons: string[];
+  completedCandlesOnly: boolean;
 }
 
 export interface CentralSignalRecord {
@@ -1640,6 +1669,7 @@ export interface CentralSignalRecord {
   closedOutcome: 'WIN_TP1' | 'WIN_TP2' | 'WIN_TP3' | 'LOSS_SL' | 'EXPIRED' | 'CANCELLED' | 'INVALIDATED' | 'OPEN' | null;
   achievedR: number | null;
   reviewReason?: string | null;
+  multiTimeframeAlignment?: MultiTimeframeAlignment;
   telegramDelivery?: ChannelDeliveryState;
   auditLog?: SignalAuditEntry[];
 }

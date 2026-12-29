@@ -161,6 +161,55 @@ export function SmcAnalysisView({
         />
       </div>
 
+      {/* Multi-Timeframe Alignment Matrix (H1 -> M15 -> M5) */}
+      {analysis.multiTimeframeAlignment && (
+        <section className="bg-[#0E131D] border border-[#D4A853]/30 rounded-lg p-4 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-[#D4A853]">
+              Multi-Timeframe Alignment (H1 → M15 → M5 · Completed Candles)
+            </h2>
+            <span className="text-xs font-mono font-semibold text-white">
+              {analysis.multiTimeframeAlignment.alignedLabel}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div className="rounded bg-[#0B0F17] border border-white/8 p-3.5 space-y-1">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">H1 · Primary Market Bias</div>
+              <div className={`text-sm font-mono font-bold ${analysis.multiTimeframeAlignment.h1Bias === 'BULLISH' ? 'text-emerald-400' : analysis.multiTimeframeAlignment.h1Bias === 'BEARISH' ? 'text-rose-400' : 'text-amber-300'}`}>
+                {analysis.multiTimeframeAlignment.h1Bias}
+              </div>
+              <p className="text-[11px] text-slate-400">{analysis.multiTimeframeAlignment.h1Summary}</p>
+            </div>
+            <div className="rounded bg-[#0B0F17] border border-white/8 p-3.5 space-y-1">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">M15 · Structure &amp; Setup</div>
+              <div className={`text-sm font-mono font-bold ${analysis.multiTimeframeAlignment.m15Setup === 'BULLISH' ? 'text-emerald-400' : analysis.multiTimeframeAlignment.m15Setup === 'BEARISH' ? 'text-rose-400' : 'text-amber-300'}`}>
+                {analysis.multiTimeframeAlignment.m15Setup.replace(/_/g, ' ')}
+              </div>
+              <p className="text-[11px] text-slate-400">{analysis.multiTimeframeAlignment.m15Summary}</p>
+            </div>
+            <div className="rounded bg-[#0B0F17] border border-white/8 p-3.5 space-y-1">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">M5 · Entry Confirmation</div>
+              <div className={`text-sm font-mono font-bold ${analysis.multiTimeframeAlignment.m5Entry === 'BULLISH' ? 'text-emerald-400' : analysis.multiTimeframeAlignment.m5Entry === 'BEARISH' ? 'text-rose-400' : 'text-amber-300'}`}>
+                {analysis.multiTimeframeAlignment.m5Entry}
+              </div>
+              <p className="text-[11px] text-slate-400">{analysis.multiTimeframeAlignment.m5Summary}</p>
+            </div>
+          </div>
+          {analysis.multiTimeframeAlignment.rejectionReasons.length > 0 && (
+            <div className="rounded bg-amber-500/8 border border-amber-500/25 p-3 text-xs space-y-1">
+              <div className="font-semibold text-amber-300 uppercase tracking-wider text-[10px]">
+                Reasons for WAIT / Rejection
+              </div>
+              <ul className="list-disc list-inside text-amber-100/90 space-y-0.5">
+                {analysis.multiTimeframeAlignment.rejectionReasons.map((r, i) => (
+                  <li key={i}>{r}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Section A: Market Overview */}
       <section className="bg-[#0E131D] border border-white/10 rounded-lg p-4 sm:p-6 space-y-4">
         <h2 className="text-sm font-semibold uppercase tracking-wider text-[#D4A853]">
@@ -338,11 +387,14 @@ export function SmcAnalysisView({
               ) : (
                 <ul className="space-y-1.5 font-mono tabular-nums">
                   {analysis.orderBlockAnalysis.bullishObs.map((ob, i) => (
-                    <li key={`bob-${i}`} className="flex flex-wrap justify-between gap-2 text-slate-300">
-                      <span>{fmt(ob.low)} – {fmt(ob.high)}</span>
-                      <span className={ob.status === 'FRESH' ? 'text-emerald-400' : ob.status === 'INVALIDATED' ? 'text-rose-400' : 'text-amber-300'}>
-                        {ob.status} · {ob.timeLusaka}
-                      </span>
+                    <li key={`bob-${i}`} className="space-y-0.5">
+                      <div className="flex flex-wrap justify-between gap-2 text-slate-300">
+                        <span>{fmt(ob.low)} – {fmt(ob.high)}</span>
+                        <span className={ob.status === 'FRESH' ? 'text-emerald-400 font-semibold' : ob.status === 'INVALIDATED' ? 'text-rose-400 line-through' : 'text-amber-300'}>
+                          {ob.status} · {ob.timeLusaka}
+                        </span>
+                      </div>
+                      <div className="font-sans text-[10px] text-slate-500">{ob.note}</div>
                     </li>
                   ))}
                 </ul>
@@ -355,11 +407,14 @@ export function SmcAnalysisView({
               ) : (
                 <ul className="space-y-1.5 font-mono tabular-nums">
                   {analysis.orderBlockAnalysis.bearishObs.map((ob, i) => (
-                    <li key={`sob-${i}`} className="flex flex-wrap justify-between gap-2 text-slate-300">
-                      <span>{fmt(ob.low)} – {fmt(ob.high)}</span>
-                      <span className={ob.status === 'FRESH' ? 'text-emerald-400' : ob.status === 'INVALIDATED' ? 'text-rose-400' : 'text-amber-300'}>
-                        {ob.status} · {ob.timeLusaka}
-                      </span>
+                    <li key={`sob-${i}`} className="space-y-0.5">
+                      <div className="flex flex-wrap justify-between gap-2 text-slate-300">
+                        <span>{fmt(ob.low)} – {fmt(ob.high)}</span>
+                        <span className={ob.status === 'FRESH' ? 'text-emerald-400 font-semibold' : ob.status === 'INVALIDATED' ? 'text-rose-400 line-through' : 'text-amber-300'}>
+                          {ob.status} · {ob.timeLusaka}
+                        </span>
+                      </div>
+                      <div className="font-sans text-[10px] text-slate-500">{ob.note}</div>
                     </li>
                   ))}
                 </ul>
@@ -383,8 +438,8 @@ export function SmcAnalysisView({
                   {analysis.fvgAnalysis.bullishFvgs.map((fvg, i) => (
                     <li key={`bfvg-${i}`} className="flex flex-wrap justify-between gap-2 text-slate-300">
                       <span>{fmt(fvg.bottom)} – {fmt(fvg.top)}</span>
-                      <span className={fvg.status === 'OPEN' ? 'text-emerald-400' : 'text-slate-400'}>
-                        {fvg.status.replace(/_/g, ' ')} ({fvg.fillPct.toFixed(0)}%)
+                      <span className={fvg.status === 'OPEN' ? 'text-emerald-400 font-semibold' : fvg.status === 'PARTIALLY_FILLED' ? 'text-amber-300' : 'text-slate-500 line-through'}>
+                        {fvg.status === 'FILLED' ? 'FILLED (MITIGATED)' : fvg.status.replace(/_/g, ' ')} ({fvg.fillPct.toFixed(0)}%)
                       </span>
                     </li>
                   ))}
@@ -400,8 +455,8 @@ export function SmcAnalysisView({
                   {analysis.fvgAnalysis.bearishFvgs.map((fvg, i) => (
                     <li key={`sfvg-${i}`} className="flex flex-wrap justify-between gap-2 text-slate-300">
                       <span>{fmt(fvg.bottom)} – {fmt(fvg.top)}</span>
-                      <span className={fvg.status === 'OPEN' ? 'text-emerald-400' : 'text-slate-400'}>
-                        {fvg.status.replace(/_/g, ' ')} ({fvg.fillPct.toFixed(0)}%)
+                      <span className={fvg.status === 'OPEN' ? 'text-emerald-400 font-semibold' : fvg.status === 'PARTIALLY_FILLED' ? 'text-amber-300' : 'text-slate-500 line-through'}>
+                        {fvg.status === 'FILLED' ? 'FILLED (MITIGATED)' : fvg.status.replace(/_/g, ' ')} ({fvg.fillPct.toFixed(0)}%)
                       </span>
                     </li>
                   ))}
