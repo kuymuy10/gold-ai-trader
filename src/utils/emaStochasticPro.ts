@@ -25,6 +25,7 @@ import type {
   SpreadSampleRecord,
   StrategyConditionItem,
   StrategyFilterSwitches,
+  StrategyMode,
   StrategySettings,
   SymbolSpecification,
   TimeframeIndicatorSnapshot,
@@ -1125,6 +1126,7 @@ export function evaluateEmaStochasticProSignal(params: {
   feedConnected?: boolean;
   nowMs?: number;
   isBacktest?: boolean;
+  strategyMode?: StrategyMode;
 }): {
   analysis: EmaStochasticProSnapshot;
   signal: TradeSignal;
@@ -1146,7 +1148,11 @@ export function evaluateEmaStochasticProSignal(params: {
     feedConnected = true,
     nowMs = Date.now(),
     isBacktest = false,
+    strategyMode = 'STRICT',
   } = params;
+
+  const activeMode: StrategyMode =
+    strategyMode === 'BALANCED' || strategyMode === 'EASY' ? strategyMode : 'STRICT';
 
   const cfg = mergeEmaProConfig(settings.emaPro);
   const clock = getLusakaClock(nowMs);
@@ -1475,35 +1481,194 @@ export function evaluateEmaStochasticProSignal(params: {
     riskHealthy &&
     cfg.allowSell;
 
-  // Counter-trend reversals that conflict with H1 + M15 agreement are disabled to prevent trend-conflict losses.
+  // Counter-trend reversals that conflict with H1 + M15 agreement are disabled in STRICT mode.
   const h1M15Conflict = !(h1BullAgreed && m15BullAgreed) && !(h1BearAgreed && m15BearAgreed);
+
+  // --- MODE 2 (BALANCED) & MODE 3 (EASY) EVALUATION ---
+  // Both require COMPULSORY SMC + COMPULSORY Stochastic (never Stochastic alone, never isolated OB alone).
+  const m5BullStructural =
+    smc.lastSweep?.direction === 'BULLISH' ||
+    smc.lastBos?.type === 'BOS_BULL' ||
+    smc.lastChoch?.type === 'CHOCH_BULL' ||
+    smc.activeBullishObs.some((o) => o.status !== 'INVALIDATED') ||
+    smc.activeBullishFvgs.some((f) => f.status !== 'FILLED');
+  const m5BearStructural =
+    smc.lastSweep?.direction === 'BEARISH' ||
+    smc.lastBos?.type === 'BOS_BEAR' ||
+    smc.lastChoch?.type === 'CHOCH_BEAR' ||
+    smc.activeBearishObs.some((o) => o.status !== 'INVALIDATED') ||
+    smc.activeBearishFvgs.some((f) => f.status !== 'FILLED');
+
+  const smcBullEvent =
+    m15Smc.bullishSetupPresent ||
+    m15Smc.lastSweep?.direction === 'BULLISH' ||
+    m15Smc.lastBos?.type === 'BOS_BULL' ||
+    m15Smc.lastChoch?.type === 'CHOCH_BULL' ||
+    smc.bullishSetupPresent ||
+    m5BullStructural;
+  const smcBearEvent =
+    m15Smc.bearishSetupPresent ||
+    m15Smc.lastSweep?.direction === 'BEARISH' ||
+    m15Smc.lastBos?.type === 'BOS_BEAR' ||
+    m15Smc.lastChoch?.type === 'CHOCH_BEAR' ||
+    smc.bearishSetupPresent ||
+    m5BearStructural;
+
+  // BALANCED Stochastic: compulsory cross from moderate oversold (<=35) / overbought (>=65)
+  const balOversold = Math.max(cfg.stochOversold, 35);
+  const balOverbought = Math.min(cfg.stochOverbought, 65);
+  const balBullStoch =
+    m5Stoch.k !== null &&
+    m5Stoch.d !== null &&
+    (m5Stoch.recentBullCross || (m5Stoch.cross === 'BULLISH_CROSS')) &&
+    m5Stoch.k > m5Stoch.d &&
+    (m5Stoch.recentMinK ?? m5Stoch.k) <= balOversold;
+  const balBearStoch =
+    m5Stoch.k !== null &&
+    m5Stoch.d !== null &&
+    (m5Stoch.recentBearCross || (m5Stoch.cross === 'BEARISH_CROSS')) &&
+    m5Stoch.k < m5Stoch.d &&
+    (m5Stoch.recentMaxK ?? m5Stoch.k) >= balOverbought;
+
+  // EASY Stochastic: compulsory crossover with oversold/overbought awareness (<=45 / >=55 or active cross)
+  const easyBullStoch =
+    m5Stoch.k !== null &&
+    m5Stoch.d !== null &&
+    (m5Stoch.recentBullCross || m5Stoch.cross === 'BULLISH_CROSS') &&
+    m5Stoch.k > m5Stoch.d &&
+    ((m5Stoch.recentMinK ?? m5Stoch.k) <= 45 || m5Stoch.k <= 60);
+  const easyBearStoch =
+    m5Stoch.k !== null &&
+    m5Stoch.d !== null &&
+    (m5Stoch.recentBearCross || m5Stoch.cross === 'BEARISH_CROSS') &&
+    m5Stoch.k < m5Stoch.d &&
+    ((m5Stoch.recentMaxK ?? m5Stoch.k) >= 55 || m5Stoch.k >= 40);
+
+  // M5 candle reaction confirmation (relaxed relative to STRICT, no EMA dependency in EASY)
+  const m5BullReaction = lastM5 !== null && lastM5.close > lastM5.open;
+  const m5BearReaction = lastM5 !== null && lastM5.close < lastM5.open;
+
+  // S/R / Liquidity awareness for reversal setups
+  const isBullReversal =
+    m15Smc.lastChoch?.type === 'CHOCH_BULL' ||
+    m15Smc.lastSweep?.direction === 'BULLISH' ||
+    smc.lastChoch?.type === 'CHOCH_BULL' ||
+    smc.lastSweep?.direction === 'BULLISH';
+  const isBearReversal =
+    m15Smc.lastChoch?.type === 'CHOCH_BEAR' ||
+    m15Smc.lastSweep?.direction === 'BEARISH' ||
+    smc.lastChoch?.type === 'CHOCH_BEAR' ||
+    smc.lastSweep?.direction === 'BEARISH';
+
+  // BALANCED MODE: SMC compulsory + Stoch compulsory; EMA 9/21 supporting ONLY (never rejects valid setup!)
+  const isBalancedBuy =
+    activeMode === 'BALANCED' &&
+    hasReversalData &&
+    volatilityOk &&
+    riskHealthy &&
+    cfg.allowBuy &&
+    smcBullEvent &&
+    balBullStoch &&
+    (confirmationCandle === 'BULLISH_CLOSE' || m5BullReaction);
+
+  const isBalancedSell =
+    activeMode === 'BALANCED' &&
+    hasReversalData &&
+    volatilityOk &&
+    riskHealthy &&
+    cfg.allowSell &&
+    smcBearEvent &&
+    balBearStoch &&
+    (confirmationCandle === 'BEARISH_CLOSE' || m5BearReaction);
+
+  // EASY MODE: SMC compulsory + Stoch compulsory; EMA 9/21 COMPLETELY EXCLUDED from entry qualification!
+  const isEasyBuy =
+    activeMode === 'EASY' &&
+    hasReversalData &&
+    volatilityOk &&
+    riskHealthy &&
+    cfg.allowBuy &&
+    smcBullEvent &&
+    easyBullStoch &&
+    m5BullReaction;
+
+  const isEasySell =
+    activeMode === 'EASY' &&
+    hasReversalData &&
+    volatilityOk &&
+    riskHealthy &&
+    cfg.allowSell &&
+    smcBearEvent &&
+    easyBearStoch &&
+    m5BearReaction;
 
   let candidateAction: SignalAction = 'WAIT';
   let activeSetupType: SetupType | null = null;
-  if (isContBuyPattern) {
-    candidateAction = 'BUY';
-    activeSetupType = 'CONTINUATION_BUY';
-  } else if (isContSellPattern) {
-    candidateAction = 'SELL';
-    activeSetupType = 'CONTINUATION_SELL';
+  if (activeMode === 'STRICT') {
+    if (isContBuyPattern) {
+      candidateAction = 'BUY';
+      activeSetupType = 'CONTINUATION_BUY';
+    } else if (isContSellPattern) {
+      candidateAction = 'SELL';
+      activeSetupType = 'CONTINUATION_SELL';
+    }
+  } else if (activeMode === 'BALANCED') {
+    if (isBalancedBuy) {
+      candidateAction = 'BUY';
+      activeSetupType = isBullReversal && !h1BullAgreed ? 'REVERSAL_BUY' : 'CONTINUATION_BUY';
+    } else if (isBalancedSell) {
+      candidateAction = 'SELL';
+      activeSetupType = isBearReversal && !h1BearAgreed ? 'REVERSAL_SELL' : 'CONTINUATION_SELL';
+    }
+  } else if (activeMode === 'EASY') {
+    if (isEasyBuy) {
+      candidateAction = 'BUY';
+      activeSetupType = isBullReversal ? 'REVERSAL_BUY' : 'CONTINUATION_BUY';
+    } else if (isEasySell) {
+      candidateAction = 'SELL';
+      activeSetupType = isBearReversal ? 'REVERSAL_SELL' : 'CONTINUATION_SELL';
+    }
   }
 
-  // Deterministic confirmation score (0..100)
+  // Deterministic confirmation score (0..100) tailored to active mode
   let confirmationScore = 0;
-  if (activeSetupType === 'CONTINUATION_BUY') {
-    confirmationScore += contBuy_H1 ? (h1.ema50Slope === 'RISING' ? 25 : 20) : 0;
-    confirmationScore += contBuy_M15 ? 25 : 0;
-    confirmationScore += contBuy_Pullback ? 15 : 0;
-    confirmationScore += (m5Stoch.recentMinK ?? 100) <= cfg.stochOversold ? 15 : 0;
-    confirmationScore += m15Smc.bullishSetupPresent ? 10 : 0;
-    confirmationScore += strongCandleBody ? 10 : 5;
-  } else if (activeSetupType === 'CONTINUATION_SELL') {
-    confirmationScore += contSell_H1 ? (h1.ema50Slope === 'FALLING' ? 25 : 20) : 0;
-    confirmationScore += contSell_M15 ? 25 : 0;
-    confirmationScore += contSell_Pullback ? 15 : 0;
-    confirmationScore += (m5Stoch.recentMaxK ?? 0) >= cfg.stochOverbought ? 15 : 0;
-    confirmationScore += m15Smc.bearishSetupPresent ? 10 : 0;
-    confirmationScore += strongCandleBody ? 10 : 5;
+  if (activeMode === 'STRICT') {
+    if (activeSetupType === 'CONTINUATION_BUY') {
+      confirmationScore += contBuy_H1 ? (h1.ema50Slope === 'RISING' ? 25 : 20) : 0;
+      confirmationScore += contBuy_M15 ? 25 : 0;
+      confirmationScore += contBuy_Pullback ? 15 : 0;
+      confirmationScore += (m5Stoch.recentMinK ?? 100) <= cfg.stochOversold ? 15 : 0;
+      confirmationScore += m15Smc.bullishSetupPresent ? 10 : 0;
+      confirmationScore += strongCandleBody ? 10 : 5;
+    } else if (activeSetupType === 'CONTINUATION_SELL') {
+      confirmationScore += contSell_H1 ? (h1.ema50Slope === 'FALLING' ? 25 : 20) : 0;
+      confirmationScore += contSell_M15 ? 25 : 0;
+      confirmationScore += contSell_Pullback ? 15 : 0;
+      confirmationScore += (m5Stoch.recentMaxK ?? 0) >= cfg.stochOverbought ? 15 : 0;
+      confirmationScore += m15Smc.bearishSetupPresent ? 10 : 0;
+      confirmationScore += strongCandleBody ? 10 : 5;
+    }
+  } else if (candidateAction === 'BUY' || candidateAction === 'SELL') {
+    const isBuy = candidateAction === 'BUY';
+    const smcStrong = isBuy
+      ? Boolean(m15Smc.lastBos?.type === 'BOS_BULL' || m15Smc.lastChoch?.type === 'CHOCH_BULL' || m15Smc.lastSweep?.direction === 'BULLISH')
+      : Boolean(m15Smc.lastBos?.type === 'BOS_BEAR' || m15Smc.lastChoch?.type === 'CHOCH_BEAR' || m15Smc.lastSweep?.direction === 'BEARISH');
+    confirmationScore += smcStrong ? 35 : 25; // SMC compulsory
+    const stochExtreme = isBuy
+      ? (m5Stoch.recentMinK ?? 100) <= cfg.stochOversold
+      : (m5Stoch.recentMaxK ?? 0) >= cfg.stochOverbought;
+    confirmationScore += stochExtreme ? 30 : 22; // Stochastic compulsory
+    confirmationScore += strongCandleBody ? 15 : 10; // M5 reaction candle
+    if (activeMode === 'BALANCED') {
+      // EMA is supporting only in BALANCED mode
+      const emaSupport = isBuy ? h1BullAgreed || m15BullAgreed : h1BearAgreed || m15BearAgreed;
+      confirmationScore += emaSupport ? 20 : 8;
+    } else {
+      // EASY mode excludes EMA completely; score based on H1/M15 SMC context
+      const smcContext = isBuy ? m15Smc.trendStructure === 'BULLISH' : m15Smc.trendStructure === 'BEARISH';
+      confirmationScore += smcContext ? 20 : 10;
+    }
+    confirmationScore = Math.min(100, confirmationScore);
   }
 
   // Resolve unified single price (no Bid/Ask split)
@@ -1614,11 +1779,14 @@ export function evaluateEmaStochasticProSignal(params: {
   else if (maxPosHit) blockReason = `Max simultaneous positions reached (${openPositionsCount}/${cfg.maxSimultaneousPositions})`;
   else if (!newsStatus.clear) blockReason = `USD News blackout: ${newsStatus.blockingEvent?.title ?? 'High impact news'}`;
   else if (!volatilityOk) blockReason = `Abnormal ATR volatility ($${m5.atr ?? '—'}) outside safe range ($0.30–$${maxSafeAtr.toFixed(2)})`;
-  else if (h1M15Conflict) blockReason = 'H1 & M15 trend conflict — skipping until H1 and M15 agree';
-  else if (h1BullAgreed && m15BullAgreed && !contBuy_M15) blockReason = 'WAIT — M15 SMC structure has not confirmed bullish setup (isolated EMA crossover ignored)';
-  else if (h1BearAgreed && m15BearAgreed && !contSell_M15) blockReason = 'WAIT — M15 SMC structure has not confirmed bearish setup (isolated EMA crossover ignored)';
-  else if (contBuy_H1 && contBuy_M15 && candidateAction === 'WAIT' && !riskReason) blockReason = 'WAIT — M15 confirms bullish setup, awaiting M5 entry confirmation (EMA21 pullback, Stochastic cross, bullish close)';
-  else if (contSell_H1 && contSell_M15 && candidateAction === 'WAIT' && !riskReason) blockReason = 'WAIT — M15 confirms bearish setup, awaiting M5 entry confirmation (EMA21 pullback, Stochastic cross, bearish close)';
+  else if (activeMode === 'STRICT' && h1M15Conflict) blockReason = 'H1 & M15 trend conflict — skipping until H1 and M15 agree';
+  else if (activeMode === 'STRICT' && h1BullAgreed && m15BullAgreed && !contBuy_M15) blockReason = 'WAIT — M15 SMC structure has not confirmed bullish setup (isolated EMA crossover ignored)';
+  else if (activeMode === 'STRICT' && h1BearAgreed && m15BearAgreed && !contSell_M15) blockReason = 'WAIT — M15 SMC structure has not confirmed bearish setup (isolated EMA crossover ignored)';
+  else if (activeMode === 'STRICT' && contBuy_H1 && contBuy_M15 && candidateAction === 'WAIT' && !riskReason) blockReason = 'WAIT — M15 confirms bullish setup, awaiting M5 entry confirmation (EMA21 pullback, Stochastic cross, bullish close)';
+  else if (activeMode === 'STRICT' && contSell_H1 && contSell_M15 && candidateAction === 'WAIT' && !riskReason) blockReason = 'WAIT — M15 confirms bearish setup, awaiting M5 entry confirmation (EMA21 pullback, Stochastic cross, bearish close)';
+  else if (activeMode !== 'STRICT' && !smcBullEvent && !smcBearEvent) blockReason = `WAIT [${activeMode}] — Waiting for confirmed SMC structure (BOS/CHoCH/sweep/OB/FVG)`;
+  else if (activeMode === 'BALANCED' && candidateAction === 'WAIT' && !riskReason) blockReason = `WAIT [BALANCED] — SMC active, awaiting Stochastic crossover (<= ${balOversold} / >= ${balOverbought}) and M5 confirmation candle (EMA supporting only)`;
+  else if (activeMode === 'EASY' && candidateAction === 'WAIT' && !riskReason) blockReason = 'WAIT [EASY] — Both SMC and Stochastic crossover are compulsory (EMA 9/21 excluded)';
   else if (riskReason) blockReason = riskReason;
 
   const displayBull =
@@ -1692,12 +1860,16 @@ export function evaluateEmaStochasticProSignal(params: {
   const stochSummary = `K:${m5Stoch.k ?? '—'} D:${m5Stoch.d ?? '—'} (${m5Stoch.cross} · ${stochNote})`;
   const smcSummary = [...m15Smc.evidenceSummary, `M5:${smc.trendStructure}`].join(' | ');
 
-  const setupLabel = activeSetupType ? `${activeSetupType} · ${marketCondition}` : marketCondition;
+  const setupLabel = activeSetupType ? `${activeSetupType} · ${activeMode} · ${marketCondition}` : `${activeMode} · ${marketCondition}`;
 
   const reason =
     candidateAction !== 'WAIT' && activeSetupType
-      ? `EMA STOCHASTIC PRO ${activeSetupType}: H1+M15 ${overallTrend} agreed, EMA21 pullback, ${stochNote}, M15 SMC ${m15Smc.lastBos?.type ?? m15Smc.trendStructure} (TP1 1:${cfg.tp1Rr} / TP2 1:${cfg.tp2Rr})`
-      : blockReason ?? 'Scanning closed H1/M15/M5 candles for H1+M15 alignment and Stochastic <=20/>=80';
+      ? activeMode === 'STRICT'
+        ? `EMA STOCHASTIC PRO ${activeSetupType}: H1+M15 ${overallTrend} agreed, EMA21 pullback, ${stochNote}, M15 SMC ${m15Smc.lastBos?.type ?? m15Smc.trendStructure} (TP1 1:${cfg.tp1Rr} / TP2 1:${cfg.tp2Rr})`
+        : activeMode === 'BALANCED'
+          ? `BALANCED ${activeSetupType}: SMC + Stochastic confirmed (EMA supporting only, not compulsory).`
+          : `EASY ${activeSetupType}: SMC + Stochastic confirmed (EMA 9/21 excluded from entry qualification).`
+      : blockReason ?? `Scanning closed H1/M15/M5 candles under ${activeMode} mode`;
 
   const signal: TradeSignal = {
     id: `emapro-${lastM5?.openTimeMs ?? nowMs}-${activeSetupType ?? candidateAction}`,

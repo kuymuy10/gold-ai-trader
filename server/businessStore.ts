@@ -27,9 +27,12 @@ import type {
   MoMoConfig,
   PlanPricing,
   RiskEventRecord,
+  ScheduledPerformanceReport,
   SignalDeliveryLogEntry,
   SignalHistoryEntry,
   SignalSourceMode,
+  StrategyMode,
+  StrategyModeChangeRecord,
   StrategySettings,
   SubscriptionPlan,
   TelegramChannelMessage,
@@ -435,6 +438,8 @@ export interface BusinessStoreData {
   lastCentralAnalysis?: CentralMarketAnalysisSnapshot | null;
   telegramChannel?: StoredTelegramChannelConfig;
   signalDeliveryLogs?: SignalDeliveryLogEntry[];
+  strategyModeHistory?: StrategyModeChangeRecord[];
+  performanceReports?: ScheduledPerformanceReport[];
 }
 
 const DEFAULT_PLANS: PlanPricing = {
@@ -490,6 +495,8 @@ function createInitialStore(): BusinessStoreData {
     lastCentralAnalysis: null,
     telegramChannel: createEmptyTelegramChannelConfig(),
     signalDeliveryLogs: [],
+    strategyModeHistory: [],
+    performanceReports: [],
   };
 }
 
@@ -497,6 +504,7 @@ export function createDefaultCentralSignalConfig(): CentralSignalConfig {
   return {
     enabled: true,
     autoPublish: true,
+    activeMode: 'BALANCED',
     instruments: ['XAUUSD'],
     defaultTimeframe: 'M5 / M15 / H1',
     signalExpiryMinutes: 15,
@@ -586,6 +594,12 @@ function loadStoreFromDisk(): BusinessStoreData {
         ? {
             ...createDefaultCentralSignalConfig(),
             ...parsed.centralSignalConfig,
+            activeMode:
+              parsed.centralSignalConfig.activeMode === 'STRICT' ||
+              parsed.centralSignalConfig.activeMode === 'BALANCED' ||
+              parsed.centralSignalConfig.activeMode === 'EASY'
+                ? parsed.centralSignalConfig.activeMode
+                : 'BALANCED',
             strategySettings: {
               ...createDefaultCentralSignalConfig().strategySettings,
               ...(parsed.centralSignalConfig.strategySettings || {}),
@@ -605,6 +619,8 @@ function loadStoreFromDisk(): BusinessStoreData {
         ...(parsed.telegramChannel || {}),
       },
       signalDeliveryLogs: Array.isArray(parsed.signalDeliveryLogs) ? parsed.signalDeliveryLogs.slice(0, 300) : [],
+      strategyModeHistory: Array.isArray(parsed.strategyModeHistory) ? parsed.strategyModeHistory.slice(0, 500) : [],
+      performanceReports: Array.isArray(parsed.performanceReports) ? parsed.performanceReports.slice(0, 400) : [],
     };
     const origUserCount = merged.users.length;
     const origPaymentCount = merged.payments.length;
@@ -882,6 +898,19 @@ export function getCentralStoreSlice() {
   if (!storeData.centralSignalConfig) {
     storeData.centralSignalConfig = createDefaultCentralSignalConfig();
   }
+  if (
+    storeData.centralSignalConfig.activeMode !== 'STRICT' &&
+    storeData.centralSignalConfig.activeMode !== 'BALANCED' &&
+    storeData.centralSignalConfig.activeMode !== 'EASY'
+  ) {
+    storeData.centralSignalConfig.activeMode = 'BALANCED';
+  }
+  if (!Array.isArray(storeData.strategyModeHistory)) {
+    storeData.strategyModeHistory = [];
+  }
+  if (!Array.isArray(storeData.performanceReports)) {
+    storeData.performanceReports = [];
+  }
   if (storeData.lastCentralAnalysis === undefined) {
     storeData.lastCentralAnalysis = null;
   }
@@ -889,6 +918,8 @@ export function getCentralStoreSlice() {
     centralSignals: storeData.centralSignals,
     centralNotifications: storeData.centralNotifications,
     centralSignalConfig: storeData.centralSignalConfig,
+    strategyModeHistory: storeData.strategyModeHistory,
+    performanceReports: storeData.performanceReports,
     get lastCentralAnalysis() {
       return storeData.lastCentralAnalysis ?? null;
     },
@@ -896,6 +927,61 @@ export function getCentralStoreSlice() {
       storeData.lastCentralAnalysis = val;
     },
   };
+}
+
+export function getActiveStrategyMode(): StrategyMode {
+  const cfg = getCentralStoreSlice().centralSignalConfig;
+  return cfg.activeMode === 'STRICT' || cfg.activeMode === 'BALANCED' || cfg.activeMode === 'EASY'
+    ? cfg.activeMode
+    : 'BALANCED';
+}
+
+export function getStrategyModeHistory(): StrategyModeChangeRecord[] {
+  return getCentralStoreSlice().strategyModeHistory;
+}
+
+export function setActiveStrategyMode(params: {
+  newMode: StrategyMode;
+  changedBy: string;
+  changedByEmail?: string | null;
+  note?: string;
+  nowMs?: number;
+}): { changed: boolean; activeMode: StrategyMode; record: StrategyModeChangeRecord | null } {
+  const slice = getCentralStoreSlice();
+  const previousMode: StrategyMode = slice.centralSignalConfig.activeMode || 'BALANCED';
+  const nowMs = params.nowMs ?? Date.now();
+  const clk = getLusakaClock(nowMs);
+  const nowIso = new Date(nowMs).toISOString();
+
+  if (previousMode === params.newMode) {
+    return { changed: false, activeMode: previousMode, record: null };
+  }
+
+  slice.centralSignalConfig.activeMode = params.newMode;
+  slice.centralSignalConfig.updatedAt = nowIso;
+  slice.centralSignalConfig.updatedBy = params.changedBy;
+
+  const record: StrategyModeChangeRecord = {
+    id: `mode-${nowMs}-${Math.random().toString(36).slice(2, 7)}`,
+    previousMode,
+    newMode: params.newMode,
+    changedBy: params.changedBy,
+    changedByEmail: params.changedByEmail ?? null,
+    changedAtUtc: nowIso,
+    changedAtLusaka: `${clk.dateLusaka} ${clk.timeLusaka} CAT`,
+    dateLusaka: clk.dateLusaka,
+    note: params.note,
+  };
+  slice.strategyModeHistory.unshift(record);
+  if (slice.strategyModeHistory.length > 500) {
+    slice.strategyModeHistory.length = 500;
+  }
+  saveStoreNow();
+  return { changed: true, activeMode: params.newMode, record };
+}
+
+export function getPerformanceReportsStore(): ScheduledPerformanceReport[] {
+  return getCentralStoreSlice().performanceReports;
 }
 
 export function getTelegramChannelStore(): StoredTelegramChannelConfig {

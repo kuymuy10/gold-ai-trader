@@ -5,12 +5,14 @@ import type {
   EmaStochasticProConfig,
   EmaStochasticProSnapshot,
   M15Candle,
+  StrategyMode,
   TradeSignal,
 } from '../types/connectivity';
 import { M15StrategyChart } from './M15StrategyChart';
 
 interface SmcAnalysisViewProps {
   analysis: CentralMarketAnalysisSnapshot | null;
+  activeMode?: StrategyMode;
   symbol: string;
   closedCandles: M15Candle[];
   currentCandle: M15Candle | null;
@@ -99,6 +101,7 @@ function EmaTableBlock({ tf }: { tf: CentralEmaTimeframeAnalysis }) {
 
 export function SmcAnalysisView({
   analysis,
+  activeMode,
   symbol,
   closedCandles,
   currentCandle,
@@ -119,22 +122,62 @@ export function SmcAnalysisView({
     );
   }
 
+  const effectiveMode: StrategyMode = activeMode ?? analysis.activeMode ?? 'BALANCED';
+  const modeGuidance =
+    effectiveMode === 'STRICT'
+      ? {
+          emaRole: 'COMPULSORY ALIGNMENT',
+          detail:
+            'SMC confirmation, EMA 9/21/50/200 alignment, Stochastic confirmation, and H1/M15/M5 agreement are all required before a signal is published.',
+        }
+      : effectiveMode === 'BALANCED'
+        ? {
+            emaRole: 'SUPPORTING INDICATORS ONLY',
+            detail:
+              'SMC confirmation and Stochastic momentum are compulsory. EMA 9/21 provide extra context and confidence scoring, but disagreement does NOT reject a valid setup. Both continuation and reversal setups are allowed.',
+          }
+        : {
+            emaRole: 'EXCLUDED FROM ENTRY QUALIFICATION',
+            detail:
+              'SMC confirmation and Stochastic momentum are compulsory (Stochastic alone never triggers a signal). EMA 9/21 are shown for chart context only and are completely excluded from entry qualification. Both continuation and reversal setups are allowed.',
+          };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl sm:text-2xl font-semibold text-white tracking-tight">
-            Comprehensive SMC Market Analysis
-          </h1>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-xl sm:text-2xl font-semibold text-white tracking-tight">
+              Comprehensive SMC Market Analysis
+            </h1>
+            <span className="px-2 py-0.5 rounded text-[11px] font-mono font-semibold border border-[#D4A853]/40 bg-[#D4A853]/12 text-[#E5B85C]">
+              {effectiveMode} MODE
+            </span>
+          </div>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
             {analysis.instrument} · Updated {analysis.lusakaTime} CAT · Source: {analysis.dataSourceLabel}
           </p>
         </div>
-        <div className="text-xs font-mono tabular-nums text-slate-300">
-          Feed: <strong className={analysis.feedConnected ? 'text-emerald-400' : 'text-amber-400'}>
-            {analysis.feedConnected ? 'CONNECTED' : 'OFFLINE'}
-          </strong>
+        <div className="text-xs font-mono tabular-nums text-slate-300 text-right">
+          <div>
+            Feed: <strong className={analysis.feedConnected ? 'text-emerald-400' : 'text-amber-400'}>
+              {analysis.feedConnected ? 'CONNECTED' : 'OFFLINE'}
+            </strong>
+          </div>
+          {analysis.confidenceLevel && (
+            <div className="text-[11px] text-[#E5B85C] mt-0.5">{analysis.confidenceLevel}</div>
+          )}
         </div>
+      </div>
+
+      {/* Active Strategy Mode Explanation Banner */}
+      <div className="rounded-lg border border-[#D4A853]/30 bg-[#D4A853]/8 px-4 py-3 text-xs space-y-1">
+        <div className="flex flex-wrap items-center gap-2 font-mono">
+          <span className="font-bold text-[#E5B85C]">ACTIVE STRATEGY: {effectiveMode} MODE</span>
+          <span aria-hidden="true" className="text-slate-500">·</span>
+          <span className="text-white font-semibold">EMA 9/21 ROLE: {modeGuidance.emaRole}</span>
+        </div>
+        <p className="text-slate-300 leading-relaxed">{modeGuidance.detail}</p>
       </div>
 
       {!analysis.dataAvailable && (
@@ -474,7 +517,8 @@ export function SmcAnalysisView({
             F. Complete EMA 9 / 21 / 50 / 200 Analysis
           </h2>
           <span className="text-xs font-mono text-slate-300">
-            Cross-TF: <strong className="text-white">{analysis.emaAnalysis.crossTimeframeAgreement.replace(/_/g, ' ')}</strong>
+            Role ({effectiveMode}): <strong className="text-[#E5B85C]">{modeGuidance.emaRole}</strong>
+            {' · '}Cross-TF: <strong className="text-white">{analysis.emaAnalysis.crossTimeframeAgreement.replace(/_/g, ' ')}</strong>
           </span>
         </div>
         <p className="text-sm text-slate-300">{analysis.emaAnalysis.plainSummary}</p>

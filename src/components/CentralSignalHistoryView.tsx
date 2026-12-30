@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
-import type { CentralSignalRecord, CentralSignalStatus } from '../types/connectivity';
+import type { CentralSignalRecord, CentralSignalStatus, StrategyMode } from '../types/connectivity';
 
 interface CentralSignalHistoryViewProps {
   signals: CentralSignalRecord[];
@@ -26,14 +26,17 @@ function statusClass(status: CentralSignalStatus): string {
   if (status === 'TP1_HIT' || status === 'TP2_HIT' || status === 'TP3_HIT') return 'text-emerald-400';
   if (status === 'STOP_LOSS_HIT') return 'text-rose-400';
   if (status === 'EXPIRED' || status === 'CANCELLED') return 'text-slate-400';
-  return 'text-[#D4A853]';
+  if (status === 'REVIEW_REQUIRED') return 'text-amber-300';
+  return 'text-amber-300';
 }
 
 export function CentralSignalHistoryView({ signals, isLoading }: CentralSignalHistoryViewProps) {
   const [filter, setFilter] = useState<HistoryFilter>('ALL');
+  const [modeFilter, setModeFilter] = useState<'ALL' | StrategyMode>('ALL');
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const filtered = signals.filter((s) => {
+    if (modeFilter !== 'ALL' && (s.strategyMode ?? 'STRICT') !== modeFilter) return false;
     if (filter === 'ALL') return true;
     if (filter === 'BUY') return s.direction === 'BUY';
     if (filter === 'SELL') return s.direction === 'SELL';
@@ -53,31 +56,52 @@ export function CentralSignalHistoryView({ signals, isLoading }: CentralSignalHi
     { id: 'CANCELLED', label: 'Cancelled' },
   ];
 
+  const modeFilters: Array<'ALL' | StrategyMode> = ['ALL', 'STRICT', 'BALANCED', 'EASY'];
+
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-xl sm:text-2xl font-semibold text-white tracking-tight">Central Signal History</h1>
         <p className="text-xs sm:text-sm text-slate-400 mt-1">
-          One shared historical record of every published central signal and its confirmed live status transitions.
+          Permanent shared historical record of every published central signal, its original strategy mode, and confirmed live status transitions.
         </p>
       </div>
 
       {/* Filter buttons */}
-      <div className="flex flex-wrap gap-2">
-        {filters.map((f) => (
-          <button
-            key={f.id}
-            type="button"
-            onClick={() => setFilter(f.id)}
-            className={`min-h-[44px] px-3.5 py-2 rounded text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
-              filter === f.id
-                ? 'bg-[#D4A853] border-[#D4A853] text-[#0B0F17]'
-                : 'bg-[#0E131D] border-white/10 text-slate-300 hover:bg-white/[0.06]'
-            }`}
-          >
-            {f.label}
-          </button>
-        ))}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap gap-2">
+          {filters.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setFilter(f.id)}
+              className={`min-h-[40px] px-3.5 py-2 rounded text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                filter === f.id
+                  ? 'bg-[#D4A853] border-[#D4A853] text-[#0B0F17]'
+                  : 'bg-[#0E131D] border-white/10 text-slate-300 hover:bg-white/[0.06]'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] uppercase tracking-wider text-slate-400 mr-1">Mode:</span>
+          {modeFilters.map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => setModeFilter(m)}
+              className={`min-h-[34px] px-3 py-1 rounded text-[11px] font-mono font-semibold border transition-colors ${
+                modeFilter === m
+                  ? 'border-[#D4A853] bg-[#D4A853]/15 text-[#E5B85C]'
+                  : 'border-white/10 bg-[#0E131D] text-slate-400 hover:text-white'
+              }`}
+            >
+              {m}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="bg-[#0E131D] border border-white/10 rounded-lg overflow-hidden">
@@ -91,6 +115,7 @@ export function CentralSignalHistoryView({ signals, isLoading }: CentralSignalHi
           <div className="divide-y divide-white/8">
             {filtered.map((sig) => {
               const isOpen = expandedId === sig.id;
+              const isCancelled = sig.status === 'CANCELLED';
               return (
                 <div key={sig.id} className="p-4">
                   <button
@@ -98,21 +123,31 @@ export function CentralSignalHistoryView({ signals, isLoading }: CentralSignalHi
                     onClick={() => setExpandedId(isOpen ? null : sig.id)}
                     className="w-full min-h-[44px] flex flex-wrap items-center justify-between gap-3 text-left"
                   >
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span
+                        className={`px-2 py-0.5 rounded text-xs font-bold font-mono ${
+                          isCancelled
+                            ? 'bg-slate-600 text-white'
+                            : sig.direction === 'BUY'
+                              ? 'bg-emerald-500 text-[#07110D]'
+                              : sig.direction === 'SELL'
+                                ? 'bg-rose-500 text-white'
+                                : 'bg-amber-400 text-[#0B0F17]'
+                        }`}
+                      >
+                        {isCancelled ? 'CANCELLED' : sig.direction}
+                      </span>
+                      <span className="font-semibold text-white text-sm">{sig.instrument}</span>
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-mono border border-[#D4A853]/35 bg-[#D4A853]/10 text-[#E5B85C]">
+                        {sig.strategyMode ?? 'STRICT'}
+                      </span>
+                      <span className="text-xs font-mono text-slate-400">{sig.timeframe}</span>
+                      {sig.confidenceLevel && (
+                        <span className="text-[11px] text-slate-300">{sig.confidenceLevel}</span>
+                      )}
+                    </div>
                     <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums">
-                        <span className="font-semibold text-white">{sig.instrument}</span>
-                        <span
-                          className={`font-bold ${
-                            sig.direction === 'BUY'
-                              ? 'text-emerald-400'
-                              : sig.direction === 'SELL'
-                                ? 'text-rose-400'
-                                : 'text-slate-300'
-                          }`}
-                        >
-                          {sig.direction}
-                        </span>
-                        <span aria-hidden="true" className="text-slate-600">·</span>
                         <span className="text-slate-400">{sig.lusakaDate} {sig.lusakaTime} CAT</span>
                         <span aria-hidden="true" className="text-slate-600">·</span>
                         <span className={statusClass(sig.status)}>{sig.status.replace(/_/g, ' ')}</span>

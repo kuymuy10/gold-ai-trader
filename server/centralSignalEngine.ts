@@ -10,8 +10,10 @@ import type {
   CentralSignalStatus,
   DaySessionLevels,
   M15Candle,
+  ModePerformanceSummary,
   SessionPhase,
   SignalDeliveryEventKey,
+  StrategyMode,
   StrategySettings,
   SymbolSpecification,
 } from '../src/types/connectivity.ts';
@@ -25,6 +27,7 @@ import {
   buildConfidenceBreakdown,
   buildHowToTakeTradeGuide,
   calculateRSI,
+  classifySignalConfidence,
 } from '../src/utils/centralMarketAnalysis.ts';
 import { DEFAULT_SYMBOL_SPEC, roundToDigits } from '../src/utils/dynamicSpread.ts';
 import {
@@ -42,7 +45,7 @@ export interface CentralSignalStoreSlice {
   lastCentralAnalysis: CentralMarketAnalysisSnapshot | null;
 }
 
-const MAX_CENTRAL_SIGNALS = 250;
+const MAX_CENTRAL_SIGNALS = 2000;
 const MAX_CENTRAL_NOTIFICATIONS = 250;
 
 export function createCentralNotification(params: {
@@ -183,6 +186,7 @@ export function monitorCentralSignalsWithLivePrice(params: {
       const expMs = Date.parse(sig.expiresAt);
       if (Number.isFinite(expMs) && nowMs > expMs) {
         sig.closedOutcome = 'EXPIRED';
+        sig.completedAt = nowIso;
         sig.achievedR = 0;
         pushStatus(
           'EXPIRED',
@@ -227,6 +231,7 @@ export function monitorCentralSignalsWithLivePrice(params: {
       livePrice >= zoneMin &&
       livePrice <= zoneMax
     ) {
+      if (!sig.entryReachedAt) sig.entryReachedAt = nowIso;
       pushStatus(
         'ENTRY_REACHED',
         livePrice,
@@ -275,21 +280,31 @@ export function monitorCentralSignalsWithLivePrice(params: {
     }
 
     if (slHit) {
+      const slAtBreakeven =
+        sig.entryPrice !== null &&
+        sig.stopLoss !== null &&
+        Math.abs(sig.stopLoss - sig.entryPrice) <= 0.15;
       if (sig.tp2HitAt) {
         sig.closedOutcome = 'WIN_TP2';
       } else if (sig.tp1HitAt) {
         sig.closedOutcome = 'WIN_TP1';
+      } else if (slAtBreakeven) {
+        sig.closedOutcome = 'BREAKEVEN';
+        sig.achievedR = 0;
       } else {
         sig.closedOutcome = 'LOSS_SL';
         sig.achievedR = -1;
       }
       sig.slHitAt = nowIso;
+      sig.completedAt = nowIso;
       pushStatus(
         'STOP_LOSS_HIT',
         livePrice,
         sig.tp1HitAt
           ? `${sig.instrument} reversed to Stop Loss ($${sig.stopLoss?.toFixed(2)}) after TP1/TP2 had already been reached.`
-          : `${sig.instrument} hit Stop Loss ($${sig.stopLoss?.toFixed(2)}) at $${livePrice.toFixed(2)}. Signal closed as a loss.`,
+          : slAtBreakeven
+            ? `${sig.instrument} stopped out at breakeven ($${sig.stopLoss?.toFixed(2)}).`
+            : `${sig.instrument} hit Stop Loss ($${sig.stopLoss?.toFixed(2)}) at $${livePrice.toFixed(2)}. Signal closed as a loss.`,
         'STOP_LOSS_HIT',
         `${sig.instrument} Stop Loss Hit`,
         sig.tp1HitAt ? 'WARNING' : 'CRITICAL'
@@ -307,6 +322,7 @@ export function monitorCentralSignalsWithLivePrice(params: {
       if (!sig.tp2HitAt) sig.tp2HitAt = nowIso;
       sig.tp3HitAt = nowIso;
       sig.closedOutcome = 'WIN_TP3';
+      sig.completedAt = nowIso;
       sig.achievedR =
         stopDist && sig.entryPrice !== null
           ? round2(Math.abs(sig.tp3 - sig.entryPrice) / stopDist)
@@ -314,7 +330,7 @@ export function monitorCentralSignalsWithLivePrice(params: {
       pushStatus(
         'TP3_HIT',
         livePrice,
-        `${sig.instrument} reached Take Profit 3 ($${sig.tp3.toFixed(2)}) at $${livePrice.toFixed(2)}.`,
+        `${sig.instrument} reached Take Profit 3 ($${sig.tp3.toFixed(2)}) at $${livePrice.toFixed(2)}. STATUS: COMPLETED.`,
         'TP3_HIT',
         `${sig.instrument} TP3 Hit`,
         'SUCCESS'
@@ -416,6 +432,10 @@ export async function evaluateCentralSignalOnce(params: {
   } = params;
 
   const config = slice.centralSignalConfig;
+  const activeMode: StrategyMode =
+    config.activeMode === 'STRICT' || config.activeMode === 'BALANCED' || config.activeMode === 'EASY'
+      ? config.activeMode
+      : 'BALANCED';
   const settings: StrategySettings = config.strategySettings;
   const cfg = mergeEmaProConfig(settings.emaPro);
   const instrument = config.instruments[0] || cfg.xauusdSymbol || 'XAUUSD';
@@ -440,6 +460,7 @@ export async function evaluateCentralSignalOnce(params: {
     isWeekend,
     feedConnected,
     nowMs,
+    strategyMode: activeMode,
   });
 
   const closedM5 = filterClosedCandles(m5Candles);
@@ -532,6 +553,7 @@ export async function evaluateCentralSignalOnce(params: {
     isWeekend,
     dataSourceLabel,
     symbolSpec,
+    activeMode,
     aiVerdictOverride:
       aiDecision.source === 'GEMINI_AI'
         ? {
@@ -626,11 +648,24 @@ export async function evaluateCentralSignalOnce(params: {
     contractSize: spec.contractSize,
   });
 
+  const confidenceLevel = classifySignalConfidence({
+    action: finalAction,
+    strategyMode: activeMode,
+    score: conf.score,
+    smcConfirmed: centralEval.analysis.smc.bullishSetupPresent || centralEval.analysis.smc.bearishSetupPresent || Boolean(centralEval.analysis.m15Smc?.bullishSetupPresent || centralEval.analysis.m15Smc?.bearishSetupPresent),
+    stochConfirmed: centralEval.analysis.m5.stochCross !== 'NONE',
+    emaAligned:
+      (finalAction === 'BUY' && analysis.emaAnalysis.h1.alignment === 'BULLISH_ALIGNED' && analysis.emaAnalysis.m15.alignment === 'BULLISH_ALIGNED') ||
+      (finalAction === 'SELL' && analysis.emaAnalysis.h1.alignment === 'BEARISH_ALIGNED' && analysis.emaAnalysis.m15.alignment === 'BEARISH_ALIGNED'),
+  });
+
   const newSig: CentralSignalRecord = {
     id: `csig-${nowMs}-${Math.random().toString(36).slice(2, 7)}`,
     setupKey,
     instrument,
     direction: finalAction,
+    strategyMode: activeMode,
+    confidenceLevel,
     currentPriceAtCreation: latestPrice !== null ? roundToDigits(latestPrice, spec.digits) : entryPrice,
     lastMonitoredPrice: latestPrice !== null ? roundToDigits(latestPrice, spec.digits) : entryPrice,
     lastMonitoredAt: latestPrice !== null ? nowIso : null,
@@ -642,7 +677,7 @@ export async function evaluateCentralSignalOnce(params: {
     tp2,
     tp3,
     rrRatio: centralEval.signal.rrRatio,
-    timeframe: config.defaultTimeframe || 'M5 / M15 / H1',
+    timeframe: activeMode === 'EASY' || activeMode === 'BALANCED' ? 'M5' : (config.defaultTimeframe || 'M5 / M15 / H1'),
     generatedAt: nowIso,
     lusakaDate: clk.dateLusaka,
     lusakaTime: clk.timeLusaka,
@@ -650,7 +685,7 @@ export async function evaluateCentralSignalOnce(params: {
     confidenceScore: conf.score,
     confidenceBreakdown: conf.items,
     confidenceDisclaimer:
-      'Confidence score reflects verified strategy confirmations only — NOT a guaranteed win probability.',
+      'Confidence classification reflects verified strategy confirmations only — NOT a guaranteed win probability.',
     marketTrend: centralEval.analysis.overallTrend,
     status: 'NEW',
     statusHistory: [
@@ -659,7 +694,7 @@ export async function evaluateCentralSignalOnce(params: {
         timestamp: nowIso,
         lusakaTime: clk.timeLusaka,
         price: entryPrice,
-        note: `Central ${finalAction} signal generated from H1+M15+M5 alignment, EMA 9/21/50/200, Stochastic, RSI 14, and SMC${aiDecision.source === 'GEMINI_AI' ? ' + Gemini AI' : ''}.`,
+        note: `Central ${finalAction} signal generated in ${activeMode} mode${aiDecision.source === 'GEMINI_AI' ? ' + Gemini AI' : ''}.`,
       },
     ],
     rationale:
@@ -677,6 +712,8 @@ export async function evaluateCentralSignalOnce(params: {
     howToTakeTrade: guide,
     source: 'AI_STRATEGY',
     published,
+    entryReachedAt: null,
+    completedAt: null,
     tp1HitAt: null,
     tp2HitAt: null,
     tp3HitAt: null,
@@ -727,6 +764,76 @@ export async function evaluateCentralSignalOnce(params: {
  * Transparent, non-double-counted performance statistics derived strictly from real central signal records.
  * Each closed signal is counted ONCE using its final/highest confirmed outcome.
  */
+export function computeModePerformanceSummary(
+  signals: CentralSignalRecord[],
+  mode: StrategyMode
+): ModePerformanceSummary {
+  const rows = signals.filter(
+    (s) =>
+      s.published &&
+      (s.direction === 'BUY' || s.direction === 'SELL') &&
+      (s.strategyMode ?? 'STRICT') === mode
+  );
+  let winningSignals = 0;
+  let losingSignals = 0;
+  let breakevenSignals = 0;
+  let pendingSignals = 0;
+  let expiredSignals = 0;
+  let cancelledSignals = 0;
+  let tp1Hits = 0;
+  let tp2Hits = 0;
+  let tp3Hits = 0;
+  let slHits = 0;
+
+  for (const s of rows) {
+    if (s.tp1HitAt) tp1Hits += 1;
+    if (s.tp2HitAt) tp2Hits += 1;
+    if (s.tp3HitAt) tp3Hits += 1;
+    if (s.slHitAt) slHits += 1;
+
+    if (s.status === 'CANCELLED' || s.closedOutcome === 'CANCELLED') {
+      cancelledSignals += 1;
+    } else if (s.status === 'EXPIRED' || s.closedOutcome === 'EXPIRED') {
+      expiredSignals += 1;
+    } else if (s.closedOutcome === 'BREAKEVEN') {
+      breakevenSignals += 1;
+    } else if (
+      s.tp3HitAt ||
+      s.closedOutcome === 'WIN_TP3' ||
+      s.tp2HitAt ||
+      s.closedOutcome === 'WIN_TP2' ||
+      s.tp1HitAt ||
+      s.closedOutcome === 'WIN_TP1'
+    ) {
+      winningSignals += 1;
+    } else if (s.status === 'STOP_LOSS_HIT' || s.closedOutcome === 'LOSS_SL') {
+      losingSignals += 1;
+    } else {
+      pendingSignals += 1;
+    }
+  }
+
+  const completedSignals = winningSignals + losingSignals + breakevenSignals;
+  const decisive = winningSignals + losingSignals;
+  return {
+    mode,
+    totalSignals: rows.length,
+    completedSignals,
+    winningSignals,
+    losingSignals,
+    breakevenSignals,
+    pendingSignals,
+    expiredSignals,
+    cancelledSignals,
+    tp1Hits,
+    tp2Hits,
+    tp3Hits,
+    slHits,
+    winRatePct: completedSignals > 0 ? round2((winningSignals / completedSignals) * 100) : 0,
+    decisiveWinRatePct: decisive > 0 ? round2((winningSignals / decisive) * 100) : 0,
+  };
+}
+
 export function computeCentralPerformanceStats(
   signals: CentralSignalRecord[]
 ): CentralPerformanceStats {
@@ -735,6 +842,7 @@ export function computeCentralPerformanceStats(
 
   let winningSignals = 0;
   let losingSignals = 0;
+  let breakevenSignals = 0;
   let expiredSignals = 0;
   let cancelledSignals = 0;
   let activeOrPendingSignals = 0;
@@ -763,6 +871,8 @@ export function computeCentralPerformanceStats(
       cancelledSignals += 1;
     } else if (s.status === 'EXPIRED' || s.closedOutcome === 'EXPIRED') {
       expiredSignals += 1;
+    } else if (s.closedOutcome === 'BREAKEVEN') {
+      breakevenSignals += 1;
     } else if (s.tp3HitAt || s.closedOutcome === 'WIN_TP3') {
       winningSignals += 1;
       highestTp3Wins += 1;
@@ -788,6 +898,7 @@ export function computeCentralPerformanceStats(
     Array.from(map.entries()).map(([key, rows]) => {
       let wins = 0;
       let losses = 0;
+      let breakevens = 0;
       let expired = 0;
       let cancelled = 0;
       let active = 0;
@@ -796,11 +907,12 @@ export function computeCentralPerformanceStats(
         if (typeof r.rrRatio === 'number' && Number.isFinite(r.rrRatio)) rrs.push(r.rrRatio);
         if (r.status === 'CANCELLED' || r.closedOutcome === 'CANCELLED') cancelled += 1;
         else if (r.status === 'EXPIRED' || r.closedOutcome === 'EXPIRED') expired += 1;
+        else if (r.closedOutcome === 'BREAKEVEN') breakevens += 1;
         else if (r.tp1HitAt || r.tp2HitAt || r.tp3HitAt || r.closedOutcome === 'WIN_TP1' || r.closedOutcome === 'WIN_TP2' || r.closedOutcome === 'WIN_TP3') wins += 1;
         else if (r.status === 'STOP_LOSS_HIT' || r.closedOutcome === 'LOSS_SL') losses += 1;
         else active += 1;
       }
-      const decided = wins + losses;
+      const completed = wins + losses + breakevens;
       return {
         key,
         total: rows.length,
@@ -809,17 +921,20 @@ export function computeCentralPerformanceStats(
         expired,
         cancelled,
         active,
-        winRatePct: decided > 0 ? round2((wins / decided) * 100) : 0,
+        winRatePct: completed > 0 ? round2((wins / completed) * 100) : 0,
         avgRr: rrs.length > 0 ? round2(rrs.reduce((a, b) => a + b, 0) / rrs.length) : 0,
       };
     });
 
-  const decidedTotal = winningSignals + losingSignals;
+  const completedSignals = winningSignals + losingSignals + breakevenSignals;
+  const decisiveTotal = winningSignals + losingSignals;
   return {
     totalPublishedSignals: published.length,
     actionableSignals: actionable.length,
+    completedSignals,
     winningSignals,
     losingSignals,
+    breakevenSignals,
     expiredSignals,
     cancelledSignals,
     activeOrPendingSignals,
@@ -830,12 +945,18 @@ export function computeCentralPerformanceStats(
     highestTp1OnlyWins,
     highestTp2OnlyWins,
     highestTp3Wins,
-    winRatePct: decidedTotal > 0 ? round2((winningSignals / decidedTotal) * 100) : 0,
+    winRatePct: completedSignals > 0 ? round2((winningSignals / completedSignals) * 100) : 0,
+    decisiveWinRatePct: decisiveTotal > 0 ? round2((winningSignals / decisiveTotal) * 100) : 0,
     averageRr: rrValues.length > 0 ? round2(rrValues.reduce((a, b) => a + b, 0) / rrValues.length) : 0,
     byInstrument: toBuckets(instrumentMap),
     byTimeframe: toBuckets(timeframeMap),
+    byMode: {
+      STRICT: computeModePerformanceSummary(signals, 'STRICT'),
+      BALANCED: computeModePerformanceSummary(signals, 'BALANCED'),
+      EASY: computeModePerformanceSummary(signals, 'EASY'),
+    },
     methodologyNote:
-      'Win rate = Winning signals ÷ (Winning + Losing signals). Expired, cancelled, and active signals are excluded from Win Rate. Each signal is counted once using its highest confirmed target reached (no double counting). Past signal results do not guarantee future performance.',
+      'Win rate = Winning completed signals ÷ Total completed signals (Wins + Losses + Breakeven) × 100. Decisive win rate excludes breakeven. Pending, expired, and cancelled signals are excluded from completed wins/losses. Each signal is counted once using its highest confirmed target reached.',
   };
 }
 

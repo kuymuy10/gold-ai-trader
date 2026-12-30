@@ -101,9 +101,12 @@ import {
   getAdminSpreadPolicy,
   getAdminTickerAllKey,
   getAuthenticatedUser,
+  getActiveStrategyMode,
   getCentralStoreSlice,
+  getPerformanceReportsStore,
   getSignalDeliveryLogsStore,
   getStore,
+  getStrategyModeHistory,
   getUserSessionMeta,
   hashPassword,
   hasWrongBrokerSetup,
@@ -119,6 +122,7 @@ import {
   refreshAllUserExpiries,
   saveStoreNow,
   scheduleStoreSave,
+  setActiveStrategyMode,
   toAdminUserRow,
   toMasterConfigSyncBundle,
   toPublicUser,
@@ -129,6 +133,11 @@ import {
   verifyPassword,
   type StoredUser,
 } from './server/businessStore.ts';
+import {
+  buildLivePeriodSnapshots,
+  checkAndRunScheduledReports,
+  generateAndOptionallySendReport,
+} from './server/performanceReports.ts';
 import {
   fetchFirestoreCollectionWithUserToken,
   fetchFirestoreDocWithUserToken,
@@ -165,9 +174,11 @@ import type {
   NormalizedTick,
   ParsedTelegramSignal,
   PlanPricing,
+  ScheduledReportPeriod,
   SessionPhase,
   SignalSourceMode,
   SpreadSampleRecord,
+  StrategyMode,
   StrategySettings,
   SubscriptionPlan,
   SymbolSpecification,
@@ -6409,6 +6420,7 @@ async function startServer() {
       configSummary: {
         enabled: slice.centralSignalConfig.enabled,
         autoPublish: slice.centralSignalConfig.autoPublish,
+        activeMode: getActiveStrategyMode(),
         instruments: slice.centralSignalConfig.instruments,
         defaultTimeframe: slice.centralSignalConfig.defaultTimeframe,
         signalExpiryMinutes: slice.centralSignalConfig.signalExpiryMinutes,
@@ -6429,6 +6441,7 @@ async function startServer() {
     res.json({
       ok: true,
       signalsOnlyMode: true,
+      activeMode: getActiveStrategyMode(),
       monitoring: buildCentralMonitoringForResponse(),
       signals,
     });
@@ -6437,10 +6450,16 @@ async function startServer() {
   app.get('/api/signals/central/performance', (req: Request, res: Response) => {
     if (!requireAuthorizedSignalSubscriber(req, res)) return;
     const slice = getCentralStoreSlice();
+    const liveSnapshots = buildLivePeriodSnapshots(slice.centralSignals);
     res.json({
       ok: true,
       signalsOnlyMode: true,
+      activeMode: getActiveStrategyMode(),
       performance: computeCentralPerformanceStats(slice.centralSignals),
+      daily: liveSnapshots.daily,
+      weekly: liveSnapshots.weekly,
+      monthly: liveSnapshots.monthly,
+      reports: getPerformanceReportsStore().slice(0, 60),
     });
   });
 
@@ -6480,15 +6499,106 @@ async function startServer() {
     res.json({
       ok: true,
       signalsOnlyMode: true,
+      activeMode: getActiveStrategyMode(),
+      strategyModeHistory: getStrategyModeHistory().slice(0, 100),
       monitoring: buildCentralMonitoringForResponse(),
       config: slice.centralSignalConfig,
       signals: slice.centralSignals,
       notifications: slice.centralNotifications.slice(0, 100),
       performance: computeCentralPerformanceStats(slice.centralSignals),
+      liveSnapshots: buildLivePeriodSnapshots(slice.centralSignals),
+      reports: getPerformanceReportsStore().slice(0, 60),
       analysis: slice.lastCentralAnalysis,
       telegramChannel: getTelegramChannelPublicStatus(),
       deliveryLogs: getSignalDeliveryLogsStore().slice(0, 80),
     });
+  });
+
+  app.get('/api/admin/strategy-mode', (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    res.json({
+      ok: true,
+      activeMode: getActiveStrategyMode(),
+      history: getStrategyModeHistory().slice(0, 100),
+    });
+  });
+
+  app.post('/api/admin/strategy-mode', async (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    const body = (req.body || {}) as { mode?: string; note?: string };
+    const rawMode = String(body.mode || '').trim().toUpperCase();
+    if (rawMode !== 'STRICT' && rawMode !== 'BALANCED' && rawMode !== 'EASY') {
+      res.status(400).json({ ok: false, error: 'Invalid mode. Must be STRICT, BALANCED, or EASY.' });
+      return;
+    }
+    const newMode: StrategyMode = rawMode;
+    const authedUser = getAuthenticatedUser(req);
+    const changedBy = authedUser?.fullName || authedUser?.firebaseEmail || 'Admin';
+    const result = setActiveStrategyMode({
+      newMode,
+      changedBy,
+      changedByEmail: authedUser?.firebaseEmail ?? null,
+      note: typeof body.note === 'string' ? body.note.trim().slice(0, 200) : undefined,
+    });
+    // Immediately refresh central analysis snapshot under the newly selected mode
+    try {
+      await runCentralEvaluationCycle(false);
+    } catch {
+      // Non-fatal if feed is offline
+    }
+    broadcastSse('status');
+    res.json({
+      ok: true,
+      activeMode: result.activeMode,
+      changed: result.changed,
+      record: result.record,
+      history: getStrategyModeHistory().slice(0, 100),
+    });
+  });
+
+  app.get('/api/admin/reports', (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    const slice = getCentralStoreSlice();
+    res.json({
+      ok: true,
+      activeMode: getActiveStrategyMode(),
+      performance: computeCentralPerformanceStats(slice.centralSignals),
+      liveSnapshots: buildLivePeriodSnapshots(slice.centralSignals),
+      reports: getPerformanceReportsStore().slice(0, 120),
+    });
+  });
+
+  app.post('/api/admin/reports/generate', async (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    const body = (req.body || {}) as { period?: string; sendToTelegram?: boolean };
+    const rawPeriod = String(body.period || 'DAILY').trim().toUpperCase();
+    if (rawPeriod !== 'DAILY' && rawPeriod !== 'WEEKLY' && rawPeriod !== 'MONTHLY') {
+      res.status(400).json({ ok: false, error: 'Invalid report period. Must be DAILY, WEEKLY, or MONTHLY.' });
+      return;
+    }
+    const period: ScheduledReportPeriod = rawPeriod;
+    const slice = getCentralStoreSlice();
+    const report = await generateAndOptionallySendReport({
+      period,
+      signals: slice.centralSignals,
+      reports: slice.performanceReports,
+      sendToTelegram: body.sendToTelegram === true,
+    });
+    saveStoreNow();
+    broadcastSse('status');
+    res.json({ ok: true, report, reports: slice.performanceReports.slice(0, 60) });
   });
 
   app.post('/api/admin/signals/config', (req: Request, res: Response) => {
@@ -6516,6 +6626,10 @@ async function startServer() {
     slice.centralSignalConfig = {
       enabled: typeof body.enabled === 'boolean' ? body.enabled : curr.enabled,
       autoPublish: typeof body.autoPublish === 'boolean' ? body.autoPublish : curr.autoPublish,
+      activeMode:
+        body.activeMode === 'STRICT' || body.activeMode === 'BALANCED' || body.activeMode === 'EASY'
+          ? body.activeMode
+          : curr.activeMode || 'BALANCED',
       instruments: nextInstruments.length > 0 ? nextInstruments : ['XAUUSD'],
       defaultTimeframe:
         typeof body.defaultTimeframe === 'string' && body.defaultTimeframe.trim()
@@ -6628,6 +6742,7 @@ async function startServer() {
     const prevStatus = sig.status;
     sig.status = 'CANCELLED';
     sig.closedOutcome = 'CANCELLED';
+    sig.completedAt = nowIso;
     sig.invalidationReason = reason;
     sig.statusHistory.push({
       status: 'CANCELLED',
@@ -7648,6 +7763,22 @@ async function startServer() {
         void processSignalDeliveryQueues({ nowMs }).catch((err) => {
           console.error('[Signal delivery worker error]', err);
         });
+
+        // Automated Africa/Lusaka scheduled performance reports (Daily 23:55, Weekly Mon 08:00, Monthly 1st 08:00)
+        void checkAndRunScheduledReports({
+          signals: centralSlice.centralSignals,
+          reports: centralSlice.performanceReports,
+          nowMs,
+        })
+          .then((rptRes) => {
+            if (rptRes.changed) {
+              saveStoreNow();
+              broadcastSse('status');
+            }
+          })
+          .catch((err) => {
+            console.error('[Scheduled report worker error]', err);
+          });
 
         const m5EvalBucket = `${clock.dateLusaka}-${Math.floor(clock.minutes / 5)}`;
         const isNewM5Bar = lastM5EvalBucket !== m5EvalBucket;

@@ -21,11 +21,13 @@ import type {
   CentralPerformanceStats,
   CentralSignalRecord,
   CentralSignalStatus,
+  StrategyMode,
 } from '../types/connectivity';
 import { formatDualTimestamp } from '../utils/timeFormat';
 
 interface SignalsDashboardViewProps {
   mode: 'dashboard' | 'signals';
+  activeMode?: StrategyMode;
   monitoring: CentralMonitoringState | null;
   latestActiveSignal: CentralSignalRecord | null;
   activeSignals: CentralSignalRecord[];
@@ -61,7 +63,17 @@ function getStatusTextClass(status: CentralSignalStatus): string {
   return 'text-sky-300';
 }
 
-function getDirectionTone(direction: 'BUY' | 'SELL' | 'WAIT') {
+function getDirectionTone(direction: 'BUY' | 'SELL' | 'WAIT', status?: CentralSignalStatus) {
+  if (status === 'CANCELLED') {
+    return {
+      border: 'border-slate-500/35',
+      bg: 'bg-slate-600/10',
+      text: 'text-slate-300',
+      solid: 'bg-slate-600 text-white',
+      label: 'CANCELLED',
+      Icon: Minus,
+    };
+  }
   if (direction === 'BUY') {
     return {
       border: 'border-emerald-500/35',
@@ -83,10 +95,10 @@ function getDirectionTone(direction: 'BUY' | 'SELL' | 'WAIT') {
     };
   }
   return {
-    border: 'border-white/15',
-    bg: 'bg-white/[0.02]',
-    text: 'text-slate-200',
-    solid: 'bg-slate-600 text-white',
+    border: 'border-amber-400/35',
+    bg: 'bg-amber-400/8',
+    text: 'text-amber-300',
+    solid: 'bg-amber-400 text-[#0B0F17]',
     label: 'WAIT · NO CONFIRMED SETUP',
     Icon: Minus,
   };
@@ -117,7 +129,7 @@ function SignalCard({
   const [accountBalanceInput, setAccountBalanceInput] = useState('500');
   const [riskPctInput, setRiskPctInput] = useState('1');
 
-  const tone = getDirectionTone(signal.direction);
+  const tone = getDirectionTone(signal.direction, signal.status);
   const DirectionIcon = tone.Icon;
   const currentPrice = livePrice ?? signal.lastMonitoredPrice ?? signal.currentPriceAtCreation;
 
@@ -174,6 +186,9 @@ function SignalCard({
                 <DirectionIcon className="w-4 h-4" />
                 {tone.label}
               </span>
+              <span className="px-2 py-0.5 rounded text-[11px] font-mono font-semibold border border-[#D4A853]/40 bg-[#D4A853]/12 text-[#E5B85C]">
+                {signal.strategyMode ?? 'BALANCED'} MODE
+              </span>
               <span className={`text-xs font-semibold tracking-wider uppercase font-mono ${getStatusTextClass(signal.status)}`}>
                 Status: {formatStatusLabel(signal.status)}
               </span>
@@ -185,7 +200,11 @@ function SignalCard({
             <div className="text-xl sm:text-2xl font-semibold text-white">{fmtPrice(currentPrice)}</div>
             <div className="text-xs text-slate-400 mt-0.5">
               Trend: <span className="text-slate-200 font-medium">{signal.marketTrend}</span>
-              {' · '}Confidence: <span className="text-[#D4A853] font-semibold">{signal.confidenceScore}/100</span>
+              {' · '}
+              <span className="text-[#D4A853] font-semibold">
+                {signal.confidenceLevel ?? `${signal.confidenceScore}/100`}
+              </span>
+              {signal.confidenceLevel ? ` (${signal.confidenceScore}/100)` : ''}
             </div>
           </div>
         </div>
@@ -252,6 +271,32 @@ function SignalCard({
             </div>
           </div>
         </div>
+
+        {/* Target progress strip */}
+        {signal.direction !== 'WAIT' && (
+          <div className="pt-3 border-t border-white/8">
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+              <span className="text-slate-400 uppercase tracking-wider mr-1">Target Progress:</span>
+              <span className={`px-2 py-0.5 rounded border ${signal.entryReachedAt ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300' : 'border-white/10 bg-white/[0.03] text-slate-400'}`}>
+                Entry {signal.entryReachedAt ? '✓' : '…'}
+              </span>
+              <span className={`px-2 py-0.5 rounded border ${signal.tp1HitAt ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-300 font-semibold' : 'border-white/10 bg-white/[0.03] text-slate-400'}`}>
+                TP1 {signal.tp1HitAt ? 'HIT ✓' : '—'}
+              </span>
+              <span className={`px-2 py-0.5 rounded border ${signal.tp2HitAt ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-300 font-semibold' : 'border-white/10 bg-white/[0.03] text-slate-400'}`}>
+                TP2 {signal.tp2HitAt ? 'HIT ✓' : '—'}
+              </span>
+              <span className={`px-2 py-0.5 rounded border ${signal.tp3HitAt ? 'border-emerald-500/60 bg-emerald-500/25 text-emerald-200 font-bold' : 'border-white/10 bg-white/[0.03] text-slate-400'}`}>
+                TP3 {signal.tp3HitAt ? 'COMPLETED ✓' : '—'}
+              </span>
+              {signal.slHitAt && (
+                <span className="px-2 py-0.5 rounded border border-rose-500/45 bg-rose-500/15 text-rose-300 font-semibold">
+                  {signal.closedOutcome === 'BREAKEVEN' ? 'BREAKEVEN' : 'SL HIT'}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Key metrics inline bar */}
         <div className="pt-4 border-t border-white/8 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-300 font-mono tabular-nums">
@@ -516,6 +561,7 @@ function SignalCard({
 
 export function SignalsDashboardView({
   mode,
+  activeMode,
   monitoring,
   latestActiveSignal,
   activeSignals,
@@ -527,6 +573,7 @@ export function SignalsDashboardView({
   isRefreshing,
   selectedSignalId = null,
 }: SignalsDashboardViewProps) {
+  const effectiveMode: StrategyMode = activeMode ?? analysis?.activeMode ?? 'BALANCED';
   const feedState = monitoring?.feedState ?? (monitoring?.feedConnected ? 'LIVE' : 'OFFLINE');
   const feedIsLive = feedState === 'LIVE';
   const feedIsClosedOrCached = feedState === 'MARKET_CLOSED' || feedState === 'CACHED';
@@ -567,9 +614,14 @@ export function SignalsDashboardView({
       {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-xl sm:text-2xl font-semibold text-white tracking-tight">
-            {mode === 'dashboard' ? 'Trading Signals Dashboard' : 'Live Trading Signals'}
-          </h1>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-xl sm:text-2xl font-semibold text-white tracking-tight">
+              {mode === 'dashboard' ? 'Trading Signals Dashboard' : 'Live Trading Signals'}
+            </h1>
+            <span className="px-2.5 py-0.5 rounded text-[11px] font-mono font-semibold border border-[#D4A853]/40 bg-[#D4A853]/12 text-[#E5B85C]">
+              {effectiveMode} MODE
+            </span>
+          </div>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
             Centralized AI-powered XAUUSD signals for manual MT5 execution. All subscribers receive identical levels simultaneously.
           </p>
@@ -672,21 +724,29 @@ export function SignalsDashboardView({
           highlighted={Boolean(selectedSignalId && latestActiveSignal.id === selectedSignalId)}
         />
       ) : (
-        <div className="bg-[#0E131D] border border-white/10 rounded-lg p-6 space-y-4">
+        <div className="bg-[#0E131D] border border-amber-400/35 rounded-lg p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-bold tracking-wide bg-slate-700 text-slate-100">
-                <Minus className="w-3.5 h-3.5" />
-                WAIT · NO ACTIVE BUY/SELL SIGNAL
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-bold tracking-wide bg-amber-400 text-[#0B0F17]">
+                  <Minus className="w-3.5 h-3.5" />
+                  WAIT · NO ACTIVE BUY/SELL SIGNAL
+                </span>
+                <span className="px-2 py-0.5 rounded text-[11px] font-mono font-semibold border border-[#D4A853]/40 bg-[#D4A853]/12 text-[#E5B85C]">
+                  {effectiveMode} MODE
+                </span>
+              </div>
               <h2 className="mt-3 text-lg font-semibold text-white">
-                {analysis?.finalVerdict.headline ?? 'Waiting for confirmed multi-timeframe setup'}
+                {analysis?.finalVerdict.headline ?? 'Waiting for confirmed setup'}
               </h2>
             </div>
             {analysis && (
               <div className="font-mono tabular-nums text-left sm:text-right">
-                <div className="text-[11px] uppercase tracking-wider text-slate-400">Confidence Score</div>
-                <div className="text-xl font-semibold text-slate-200">
+                <div className="text-[11px] uppercase tracking-wider text-slate-400">Confidence</div>
+                <div className="text-lg font-semibold text-amber-300">
+                  {analysis.confidenceLevel ?? 'No valid signal'}
+                </div>
+                <div className="text-xs text-slate-400">
                   {analysis.tradeSetupAnalysis.confidenceScore}/100
                 </div>
               </div>
@@ -694,7 +754,11 @@ export function SignalsDashboardView({
           </div>
           <p className="text-sm text-slate-300 leading-relaxed">
             {analysis?.finalVerdict.whatToWaitFor ??
-              'The central engine only publishes BUY or SELL signals when H1 bias, M15 SMC structure setup, M5 entry confirmation, EMA 9/21/50/200, Stochastic, and RSI 14 align on completed candles. Isolated EMA crossovers or isolated Order Blocks never trigger a signal.'}
+              (effectiveMode === 'STRICT'
+                ? 'STRICT MODE requires full H1 bias, M15 SMC structure setup, M5 entry confirmation, EMA 9/21/50/200 alignment, Stochastic, and RSI 14 agreement on completed candles.'
+                : effectiveMode === 'BALANCED'
+                  ? 'BALANCED MODE requires valid SMC structure and Stochastic confirmation on completed candles. EMA 9/21 act as supporting indicators only and never block a valid setup.'
+                  : 'EASY MODE requires valid SMC structure and Stochastic confirmation on completed candles (never Stochastic alone). EMA 9/21 are excluded from entry qualification.')}
           </p>
           {analysis?.multiTimeframeAlignment && (
             <div className="space-y-3 pt-2 border-t border-white/8">

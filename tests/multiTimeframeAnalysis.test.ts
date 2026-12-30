@@ -316,12 +316,13 @@ describe('Multi-Timeframe Analysis Optimization', () => {
     assert.equal(mtf.m5Confirmed, true);
   });
 
-  it('renders Timeframe Alignment safely in Telegram CREATED messages', () => {
+  it('formats clean simple Telegram CREATED messages without verbose MTF commentary or HTML tags', () => {
     const sig: CentralSignalRecord = {
       id: 'sig-mtf-001',
       setupKey: 'XAUUSD:BUY:1760000000000',
       instrument: 'XAUUSD',
       direction: 'BUY',
+      strategyMode: 'STRICT',
       currentPriceAtCreation: 2650,
       lastMonitoredPrice: 2650,
       lastMonitoredAt: '2026-12-28T12:00:00.000Z',
@@ -398,8 +399,11 @@ describe('Multi-Timeframe Analysis Optimization', () => {
       },
     };
     const msg = formatTelegramSignalMessage(sig, 'CREATED');
-    assert.ok(msg.includes('Timeframe Alignment: H1 BULLISH / M15 BULLISH / M5 BULLISH'));
-    assert.ok(msg.includes('Take Profit 3:</b> $2685.00'));
+    assert.ok(msg.includes('MODE: STRICT'));
+    assert.ok(msg.includes('TIMEFRAME: M5 / M15 / H1'));
+    assert.ok(msg.includes('TP3: 2685.00'));
+    assert.ok(msg.includes('STATUS: ACTIVE'));
     assert.ok(!msg.includes('<test>'));
+    assert.ok(!msg.includes('<b>'));
   });
 });

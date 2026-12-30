@@ -136,103 +136,95 @@ export function updateTelegramChannelConfig(patch: {
   return getTelegramChannelPublicStatus();
 }
 
-function fmtPrice(v: number | null | undefined, digits = 2): string {
+function fmtLevel(v: number | null | undefined, digits = 2): string {
   if (typeof v !== 'number' || !Number.isFinite(v)) return '—';
-  return `$${v.toFixed(digits)}`;
+  return v.toFixed(digits);
 }
 
 export function formatTelegramSignalMessage(
   signal: CentralSignalRecord,
   eventKey: SignalDeliveryEventKey,
-  note?: string
+  _note?: string
 ): string {
   const safeId = escapeTelegramHtml(signal.id);
   const safeInst = escapeTelegramHtml(signal.instrument);
   const safeDir = escapeTelegramHtml(signal.direction);
-  const safeTf = escapeTelegramHtml(signal.timeframe);
-  const safeStatus = escapeTelegramHtml(signal.status.replace(/_/g, ' '));
-  const safeEma = escapeTelegramHtml(signal.emaSummary || 'Unavailable');
-  const safeStoch = escapeTelegramHtml(signal.stochSummary || 'Unavailable');
-  const safeSmc = escapeTelegramHtml(signal.smcSummary || 'Unavailable');
-  const safeAi = escapeTelegramHtml(signal.aiVerdict?.summary || signal.rationale || 'Unavailable');
-  const catTime = escapeTelegramHtml(formatLusakaTimestamp(signal.generatedAt));
-  const utcTime = escapeTelegramHtml(formatUtcTimestamp(signal.generatedAt));
-  const riskFooter =
-    '<i>Signals-Only Platform: Execute manually on your own MT5 broker account. Trading involves risk of loss; always size your position conservatively.</i>';
+  const safeMode = escapeTelegramHtml(signal.strategyMode || 'BALANCED');
+  const safeTf = escapeTelegramHtml(signal.timeframe || 'M5');
 
-  if (eventKey !== 'CREATED') {
-    const headerMap: Record<SignalDeliveryEventKey, string> = {
-      CREATED: 'NEW SIGNAL',
-      ENTRY_REACHED: 'ENTRY ZONE REACHED',
-      TP1_HIT: 'TP1 HIT',
-      TP2_HIT: 'TP2 HIT',
-      TP3_HIT: 'TP3 HIT',
-      STOP_LOSS_HIT: 'STOP LOSS HIT',
-      INVALIDATED: 'SIGNAL INVALIDATED',
-      CANCELLED: 'SIGNAL CANCELLED',
-      EXPIRED: 'SIGNAL EXPIRED',
-      REVIEW_REQUIRED: 'REVIEW REQUIRED',
-      CORRECTED: 'SIGNAL UPDATED / CORRECTED',
-    };
-    const nowIso = new Date().toISOString();
+  if (eventKey === 'CREATED') {
     const lines = [
-      `<b>${escapeTelegramHtml(headerMap[eventKey])} — ${safeInst} ${safeDir}</b>`,
-      `Ref Signal ID: <code>${safeId}</code>`,
-      `Status: <b>${safeStatus}</b>`,
+      'GOLD AI TRADER',
       '',
-      `Entry Zone: ${fmtPrice(signal.entryZoneMin)} – ${fmtPrice(signal.entryZoneMax)}`,
-      `Stop Loss: ${fmtPrice(signal.stopLoss)}`,
-      `TP1: ${fmtPrice(signal.tp1)} | TP2: ${fmtPrice(signal.tp2)} | TP3: ${fmtPrice(signal.tp3)}`,
+      `MODE: ${safeMode}`,
+      '',
+      `${safeDir} ${safeInst}`,
+      '',
+      `ENTRY: ${fmtLevel(signal.entryPrice)}`,
+      '',
+      `SL: ${fmtLevel(signal.stopLoss)}`,
+      '',
+      `TP1: ${fmtLevel(signal.tp1)}`,
+      '',
+      `TP2: ${fmtLevel(signal.tp2)}`,
+      '',
+      `TP3: ${fmtLevel(signal.tp3)}`,
+      '',
+      `TIMEFRAME: ${safeTf}`,
+      '',
+      `SIGNAL ID: ${safeId}`,
+      '',
+      'STATUS: ACTIVE',
     ];
-    if (typeof signal.lastMonitoredPrice === 'number' && Number.isFinite(signal.lastMonitoredPrice)) {
-      lines.push(`Monitored Price: ${fmtPrice(signal.lastMonitoredPrice)}`);
-    }
-    if (note) {
-      lines.push('', `Update: ${escapeTelegramHtml(note)}`);
-    }
-    if (eventKey === 'TP1_HIT') {
-      lines.push('', '<i>Guidance: Consider taking partial profit and moving Stop Loss to breakeven.</i>');
-    } else if (eventKey === 'CANCELLED' || eventKey === 'INVALIDATED' || eventKey === 'EXPIRED') {
-      lines.push('', '<i>Guidance: Do not enter this setup. Wait for the next confirmed signal.</i>');
-    }
-    lines.push(
-      '',
-      `Updated: ${escapeTelegramHtml(formatLusakaTimestamp(nowIso))} | ${escapeTelegramHtml(formatUtcTimestamp(nowIso))}`,
-      riskFooter
-    );
     return lines.join('\n');
   }
 
+  const eventLabelMap: Record<SignalDeliveryEventKey, { title: string; status: string }> = {
+    CREATED: { title: 'NEW SIGNAL', status: 'ACTIVE' },
+    ENTRY_REACHED: { title: 'ENTRY REACHED', status: 'ACTIVE' },
+    TP1_HIT: { title: 'TP1 HIT', status: 'TP1 HIT – MONITORING REMAINING TARGETS.' },
+    TP2_HIT: { title: 'TP2 HIT', status: 'TP2 HIT – MONITORING REMAINING TARGETS.' },
+    TP3_HIT: { title: 'TP3 HIT', status: 'COMPLETED.' },
+    STOP_LOSS_HIT: {
+      title: 'STOP LOSS HIT',
+      status:
+        signal.closedOutcome === 'BREAKEVEN'
+          ? 'BREAKEVEN.'
+          : signal.tp1HitAt
+            ? 'STOP LOSS HIT AFTER PARTIAL TARGET.'
+            : 'STOP LOSS HIT.',
+    },
+    INVALIDATED: { title: 'SIGNAL INVALIDATED', status: 'INVALIDATED.' },
+    CANCELLED: { title: 'SIGNAL CANCELLED', status: 'CANCELLED.' },
+    EXPIRED: { title: 'SIGNAL EXPIRED', status: 'EXPIRED.' },
+    REVIEW_REQUIRED: { title: 'VERIFICATION REQUIRED', status: 'PENDING VERIFICATION.' },
+    CORRECTED: { title: 'SIGNAL UPDATED', status: escapeTelegramHtml(signal.status.replace(/_/g, ' ')) },
+  };
+
+  const info = eventLabelMap[eventKey];
   const lines = [
-    `<b>GOLD AI TRADER — ${safeDir} SIGNAL (${safeInst})</b>`,
-    `Signal ID: <code>${safeId}</code>`,
-    `Timeframe: ${safeTf}`,
-    `Status: <b>${safeStatus}</b>`,
+    'GOLD AI TRADER',
     '',
-    `<b>Entry Price:</b> ${fmtPrice(signal.entryPrice)}`,
-    `<b>Entry Zone:</b> ${fmtPrice(signal.entryZoneMin)} – ${fmtPrice(signal.entryZoneMax)}`,
-    `<b>Stop Loss:</b> ${fmtPrice(signal.stopLoss)}`,
-    `<b>Take Profit 1:</b> ${fmtPrice(signal.tp1)}`,
-    `<b>Take Profit 2:</b> ${fmtPrice(signal.tp2)}`,
-    `<b>Take Profit 3:</b> ${fmtPrice(signal.tp3)}`,
-    `<b>R:R Ratio:</b> ${typeof signal.rrRatio === 'number' ? `1:${signal.rrRatio.toFixed(2)}` : '—'} | <b>Confirmations:</b> ${signal.confidenceScore}/100`,
+    `MODE: ${safeMode}`,
     '',
-    `<b>Strategy Breakdown</b>`,
-    `• EMAs (9/21/50/200): ${safeEma}`,
-    `• RSI 14: ${typeof signal.rsi14 === 'number' ? signal.rsi14.toFixed(1) : '—'} | Stochastic: ${safeStoch}`,
-    `• SMC (BOS/CHoCH/Sweep/FVG): ${safeSmc}`,
-    `• AI Confirmation: ${safeAi}`,
+    `${safeDir} ${safeInst}`,
+    '',
+    info.title,
+    '',
+    `SIGNAL ID: ${safeId}`,
+    '',
+    `STATUS: ${info.status}`,
   ];
-  if (signal.multiTimeframeAlignment) {
-    const mtf = signal.multiTimeframeAlignment;
+  if (eventKey === 'CORRECTED') {
     lines.push(
-      `• Timeframe Alignment: H1 ${escapeTelegramHtml(mtf.h1Bias)} / M15 ${escapeTelegramHtml(mtf.m15Setup.replace(/_/g, ' '))} / M5 ${escapeTelegramHtml(mtf.m5Entry)}`
+      '',
+      `ENTRY: ${fmtLevel(signal.entryPrice)}`,
+      `SL: ${fmtLevel(signal.stopLoss)}`,
+      `TP1: ${fmtLevel(signal.tp1)}`,
+      `TP2: ${fmtLevel(signal.tp2)}`,
+      `TP3: ${fmtLevel(signal.tp3)}`
     );
   }
-  if (signal.invalidationReason) {
-    lines.push('', `<b>Invalidation:</b> ${escapeTelegramHtml(signal.invalidationReason)}`);
-  }
-  lines.push('', `Published: ${catTime} | ${utcTime}`, riskFooter);
   return lines.join('\n');
 }
 
@@ -593,7 +585,6 @@ export async function publishTelegramSignalEvent(params: {
     {
       chat_id: resolved.channelId,
       text,
-      parse_mode: 'HTML',
       disable_web_page_preview: true,
     },
     params.fetchFn ?? fetch
@@ -634,4 +625,73 @@ export async function publishTelegramSignalEvent(params: {
     messageId: confirmedMessageId,
     error: null,
   };
+}
+
+export async function publishTelegramTextMessage(params: {
+  text: string;
+  fetchFn?: FetchLike;
+  forceCredentials?: { botToken: string; channelId: string; enabled: boolean };
+}): Promise<{
+  ok: boolean;
+  status: 'SENT' | 'FAILED' | 'DISABLED' | 'UNCONFIGURED';
+  messageId: string | null;
+  error: string | null;
+}> {
+  const resolved = params.forceCredentials
+    ? { ...params.forceCredentials }
+    : resolveTelegramChannelCredentials();
+
+  if (!resolved.botToken || !resolved.channelId) {
+    return {
+      ok: false,
+      status: 'UNCONFIGURED',
+      messageId: null,
+      error: 'Telegram Bot Token or Channel ID not configured.',
+    };
+  }
+  if (!resolved.enabled) {
+    return {
+      ok: false,
+      status: 'DISABLED',
+      messageId: null,
+      error: 'Telegram channel publishing is disabled by administrator.',
+    };
+  }
+
+  const res = await callTelegramBotApi<{ message_id?: number }>(
+    resolved.botToken,
+    'sendMessage',
+    {
+      chat_id: resolved.channelId,
+      text: params.text,
+      disable_web_page_preview: true,
+    },
+    params.fetchFn ?? fetch
+  );
+
+  const confirmedMessageId =
+    res.ok &&
+    typeof res.result?.message_id === 'number' &&
+    Number.isFinite(res.result.message_id)
+      ? String(res.result.message_id)
+      : null;
+
+  if (!res.ok || !confirmedMessageId) {
+    return {
+      ok: false,
+      status: 'FAILED',
+      messageId: null,
+      error: !res.ok
+        ? res.description || 'Telegram sendMessage failed.'
+        : 'Telegram did not confirm a message ID for the report.',
+    };
+  }
+
+  if (!params.forceCredentials) {
+    const stored = getTelegramChannelStore();
+    stored.lastPublishedAt = new Date().toISOString();
+    stored.lastError = null;
+    saveStoreNow();
+  }
+  return { ok: true, status: 'SENT', messageId: confirmedMessageId, error: null };
 }

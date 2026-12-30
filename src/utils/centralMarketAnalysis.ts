@@ -16,7 +16,9 @@ import type {
   MultiTimeframeAlignment,
   SessionPhase,
   SignalAction,
+  SignalConfidenceLevel,
   SmcAnalysis,
+  StrategyMode,
   StrategySettings,
   SymbolSpecification,
   TradeSignal,
@@ -839,6 +841,43 @@ export function buildHowToTakeTradeGuide(params: {
   };
 }
 
+export function classifySignalConfidence(params: {
+  action: SignalAction;
+  strategyMode: StrategyMode;
+  score: number;
+  smcConfirmed: boolean;
+  stochConfirmed: boolean;
+  emaAligned: boolean;
+}): SignalConfidenceLevel {
+  if (params.action === 'WAIT') {
+    if (params.smcConfirmed && params.stochConfirmed) return 'Developing setup';
+    if (params.score >= 45) return 'Developing setup';
+    return 'No valid signal';
+  }
+  if (params.strategyMode === 'STRICT') {
+    return params.score >= 75 && params.smcConfirmed && params.stochConfirmed && params.emaAligned
+      ? 'High confidence'
+      : 'Moderate confidence';
+  }
+  if (params.strategyMode === 'BALANCED') {
+    if (params.score >= 75 && params.smcConfirmed && params.stochConfirmed && params.emaAligned) {
+      return 'High confidence';
+    }
+    if (params.smcConfirmed && params.stochConfirmed) {
+      return 'Moderate confidence';
+    }
+    return 'Developing setup';
+  }
+  // EASY mode: excludes EMA from confidence gate
+  if (params.score >= 75 && params.smcConfirmed && params.stochConfirmed) {
+    return 'High confidence';
+  }
+  if (params.smcConfirmed && params.stochConfirmed) {
+    return 'Moderate confidence';
+  }
+  return 'Developing setup';
+}
+
 export function buildComprehensiveMarketAnalysis(params: {
   instrument: string;
   h1Candles: M15Candle[];
@@ -854,6 +893,7 @@ export function buildComprehensiveMarketAnalysis(params: {
   isWeekend: boolean;
   dataSourceLabel: string;
   symbolSpec?: SymbolSpecification | null;
+  activeMode?: StrategyMode;
   aiVerdictOverride?: {
     action?: SignalAction;
     summary: string;
@@ -1266,5 +1306,17 @@ export function buildComprehensiveMarketAnalysis(params: {
       updatedAt: new Date(nowMs).toISOString(),
     },
     multiTimeframeAlignment,
+    activeMode: params.activeMode ?? 'BALANCED',
+    confidenceLevel: classifySignalConfidence({
+      action: finalAction,
+      strategyMode: params.activeMode ?? 'BALANCED',
+      score: conf.score,
+      smcConfirmed: smc.bullishSetupPresent || smc.bearishSetupPresent,
+      stochConfirmed: emaAnalysis.m5.stochCross !== 'NONE',
+      emaAligned:
+        (finalAction === 'BUY' && emaH1.alignment === 'BULLISH_ALIGNED' && emaM15.alignment === 'BULLISH_ALIGNED') ||
+        (finalAction === 'SELL' && emaH1.alignment === 'BEARISH_ALIGNED' && emaM15.alignment === 'BEARISH_ALIGNED') ||
+        (finalAction === 'WAIT' && emaH1.alignment !== 'UNAVAILABLE' && emaH1.alignment === emaM15.alignment),
+    }),
   };
 }

@@ -143,8 +143,10 @@ describe('Telegram-Only Signal Formatting & Connection Test', () => {
     assert.equal(escapeTelegramHtml('<b>x & y</b>'), '&lt;b&gt;x &amp; y&lt;/b&gt;');
   });
 
-  it('includes every required strategy & metadata field on CREATED signal messages', () => {
+  it('formats clean simple CREATED signal messages with no strategy explanations or HTML commentary', () => {
     const sig = makeSignal({
+      strategyMode: 'BALANCED',
+      timeframe: 'M5',
       aiVerdict: {
         decision: 'APPROVED',
         confidencePct: 82,
@@ -154,42 +156,56 @@ describe('Telegram-Only Signal Formatting & Connection Test', () => {
       },
     });
     const text = formatTelegramSignalMessage(sig, 'CREATED');
-    assert.match(text, /BUY SIGNAL \(XAUUSD\)/);
-    assert.match(text, /sig-gold-001/);
-    assert.match(text, /Timeframe: M5 \/ M15 \/ H1/);
-    assert.match(text, /Status: <b>ACTIVE<\/b>/);
-    assert.match(text, /Entry Zone:.*\$2648\.50 – \$2651\.50/);
-    assert.match(text, /Stop Loss:.*\$2640\.00/);
-    assert.match(text, /Take Profit 1:.*\$2660\.00/);
-    assert.match(text, /Take Profit 2:.*\$2670\.00/);
-    assert.match(text, /Take Profit 3:.*\$2680\.00/);
-    assert.match(text, /EMAs \(9\/21\/50\/200\):/);
-    assert.match(text, /RSI 14: 54\.2/);
-    assert.match(text, /SMC \(BOS\/CHoCH\/Sweep\/FVG\):/);
-    assert.match(text, /AI Confirmation:/);
-    assert.match(text, /CAT/);
-    assert.match(text, /UTC/);
-    assert.match(text, /&lt;safe &amp; sound&gt;/);
+    assert.match(text, /^GOLD AI TRADER/m);
+    assert.match(text, /^MODE: BALANCED$/m);
+    assert.match(text, /^BUY XAUUSD$/m);
+    assert.match(text, /^ENTRY: 2650\.00$/m);
+    assert.match(text, /^SL: 2640\.00$/m);
+    assert.match(text, /^TP1: 2660\.00$/m);
+    assert.match(text, /^TP2: 2670\.00$/m);
+    assert.match(text, /^TP3: 2680\.00$/m);
+    assert.match(text, /^TIMEFRAME: M5$/m);
+    assert.match(text, /^SIGNAL ID: sig-gold-001$/m);
+    assert.match(text, /^STATUS: ACTIVE$/m);
+    // No SMC/EMA/Stochastic/AI explanations or HTML tags in Telegram
+    assert.ok(!/<b>|<\/b>|<code>/i.test(text));
+    assert.ok(!/EMA|SMC|RSI|Stochastic|AI Confirmation|Strategy Breakdown|Confidence/i.test(text));
     assert.ok(!text.includes('<safe'));
   });
 
-  it('formats TP, SL, INVALIDATED, and CANCELLED updates referencing original signal ID', () => {
-    const sig = makeSignal({ status: 'TP1_HIT', lastMonitoredPrice: 2660.5 });
-    const tpText = formatTelegramSignalMessage(sig, 'TP1_HIT', 'TP1 reached');
-    assert.match(tpText, /TP1 HIT/);
-    assert.match(tpText, /Ref Signal ID: <code>sig-gold-001<\/code>/);
+  it('formats clean TP1, TP2, TP3, SL, INVALIDATED, and CANCELLED updates referencing signal ID', () => {
+    const sig = makeSignal({ status: 'TP1_HIT', strategyMode: 'BALANCED', lastMonitoredPrice: 2660.5 });
+    const tp1Text = formatTelegramSignalMessage(sig, 'TP1_HIT', 'TP1 reached');
+    assert.match(tp1Text, /TP1 HIT/);
+    assert.match(tp1Text, /TP1 HIT – MONITORING REMAINING TARGETS\./);
+    assert.match(tp1Text, /SIGNAL ID: sig-gold-001/);
+
+    const tp2Text = formatTelegramSignalMessage(makeSignal({ status: 'TP2_HIT', tp1HitAt: '2026-12-28T10:30:00Z' }), 'TP2_HIT');
+    assert.match(tp2Text, /TP2 HIT/);
+    assert.match(tp2Text, /MONITORING REMAINING TARGETS\./);
+
+    const tp3Text = formatTelegramSignalMessage(makeSignal({ status: 'TP3_HIT' }), 'TP3_HIT');
+    assert.match(tp3Text, /TP3 HIT/);
+    assert.match(tp3Text, /STATUS: COMPLETED\./);
 
     const slText = formatTelegramSignalMessage(makeSignal({ status: 'STOP_LOSS_HIT' }), 'STOP_LOSS_HIT', 'SL hit');
     assert.match(slText, /STOP LOSS HIT/);
-    assert.match(slText, /sig-gold-001/);
+    assert.match(slText, /STATUS: STOP LOSS HIT\./);
+    assert.match(slText, /SIGNAL ID: sig-gold-001/);
+
+    const beText = formatTelegramSignalMessage(
+      makeSignal({ status: 'STOP_LOSS_HIT', closedOutcome: 'BREAKEVEN' }),
+      'STOP_LOSS_HIT'
+    );
+    assert.match(beText, /STATUS: BREAKEVEN\./);
 
     const invText = formatTelegramSignalMessage(makeSignal({ status: 'INVALIDATED' }), 'INVALIDATED', 'Structure broken');
     assert.match(invText, /SIGNAL INVALIDATED/);
-    assert.match(invText, /Do not enter/i);
+    assert.match(invText, /STATUS: INVALIDATED\./);
 
     const cancelText = formatTelegramSignalMessage(makeSignal({ status: 'CANCELLED' }), 'CANCELLED', 'News spike');
     assert.match(cancelText, /SIGNAL CANCELLED/);
-    assert.match(cancelText, /Do not enter this setup/i);
+    assert.match(cancelText, /STATUS: CANCELLED\./);
   });
 
   it('handles Telegram success, unconfigured, disabled, and redacts bot token on errors', async () => {
@@ -478,7 +494,8 @@ describe('End-to-End Strategy Evaluation -> Telegram Lifecycle Pipeline', () => 
     enqueueSignalDeliveryEvent(sig, 'CREATED', sig.rationale, t0);
     await processSignalDeliveryQueues({ signalsOverride: [sig], nowMs: t0, skipPersist: true, telegramSender: mockTgSend });
     assert.equal(sentMessages.length, 1);
-    assert.match(sentMessages[0], /BUY SIGNAL \(XAUUSD\)/);
+    assert.match(sentMessages[0], /BUY XAUUSD/);
+    assert.match(sentMessages[0], /STATUS: ACTIVE/);
 
     // Step through real TickerAll price monitoring transitions
     const priceSteps = [2650.5, 2660.2, 2670.4, 2680.6];
@@ -499,10 +516,11 @@ describe('End-to-End Strategy Evaluation -> Telegram Lifecycle Pipeline', () => 
 
     assert.equal(sig.status, 'TP3_HIT');
     assert.equal(sentMessages.length, 5); // CREATED + ENTRY + TP1 + TP2 + TP3
-    assert.match(sentMessages[1], /ENTRY ZONE REACHED/);
+    assert.match(sentMessages[1], /ENTRY REACHED/);
     assert.match(sentMessages[2], /TP1 HIT/);
     assert.match(sentMessages[3], /TP2 HIT/);
     assert.match(sentMessages[4], /TP3 HIT/);
+    assert.match(sentMessages[4], /COMPLETED\./);
   });
 
   it('flags ambiguous SL+TP1 same-tick jump as REVIEW_REQUIRED and ignores offline feed', () => {

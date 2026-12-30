@@ -1594,6 +1594,8 @@ export interface CentralMarketAnalysisSnapshot {
     updatedAt: string;
   };
   multiTimeframeAlignment?: MultiTimeframeAlignment;
+  activeMode?: StrategyMode;
+  confidenceLevel?: SignalConfidenceLevel;
 }
 
 export interface MultiTimeframeAlignment {
@@ -1617,11 +1619,91 @@ export interface MultiTimeframeAlignment {
   completedCandlesOnly: boolean;
 }
 
+export type StrategyMode = 'STRICT' | 'BALANCED' | 'EASY';
+
+export type SignalConfidenceLevel =
+  | 'High confidence'
+  | 'Moderate confidence'
+  | 'Developing setup'
+  | 'No valid signal';
+
+export interface StrategyModeChangeRecord {
+  id: string;
+  previousMode: StrategyMode;
+  newMode: StrategyMode;
+  changedBy: string;
+  changedByEmail?: string | null;
+  changedAtUtc: string;
+  changedAtLusaka: string;
+  dateLusaka: string;
+  note?: string;
+}
+
+export type ScheduledReportPeriod = 'DAILY' | 'WEEKLY' | 'MONTHLY';
+
+export interface ModePerformanceSummary {
+  mode: StrategyMode;
+  totalSignals: number;
+  completedSignals: number;
+  winningSignals: number;
+  losingSignals: number;
+  breakevenSignals: number;
+  pendingSignals: number;
+  expiredSignals: number;
+  cancelledSignals: number;
+  tp1Hits: number;
+  tp2Hits: number;
+  tp3Hits: number;
+  slHits: number;
+  winRatePct: number;
+  decisiveWinRatePct: number;
+}
+
+export interface ScheduledPerformanceReport {
+  id: string;
+  period: ScheduledReportPeriod;
+  periodKey: string;
+  periodLabel: string;
+  startDateLusaka: string;
+  endDateLusaka: string;
+  generatedAtUtc: string;
+  generatedAtLusaka: string;
+  totalSignals: number;
+  completedSignals: number;
+  winningSignals: number;
+  losingSignals: number;
+  breakevenSignals: number;
+  pendingSignals: number;
+  expiredSignals: number;
+  cancelledSignals: number;
+  tp1Hits: number;
+  tp2Hits: number;
+  tp3Hits: number;
+  slHits: number;
+  winRatePct: number;
+  decisiveWinRatePct: number;
+  byMode: Record<StrategyMode, ModePerformanceSummary>;
+  previousMonthComparison?: {
+    previousPeriodLabel: string;
+    previousCompletedSignals: number;
+    previousWinRatePct: number;
+    winRateDeltaPct: number;
+    totalSignalsDelta: number;
+  } | null;
+  contributingSignalIds: string[];
+  telegramSent: boolean;
+  telegramMessageId: string | null;
+  telegramSentAt: string | null;
+  telegramError: string | null;
+}
+
 export interface CentralSignalRecord {
   id: string;
   setupKey: string;
   instrument: string;
   direction: SignalAction; // BUY | SELL | WAIT
+  strategyMode?: StrategyMode;
+  confidenceLevel?: SignalConfidenceLevel;
   currentPriceAtCreation: number | null;
   lastMonitoredPrice: number | null;
   lastMonitoredAt: string | null;
@@ -1633,7 +1715,7 @@ export interface CentralSignalRecord {
   tp2: number | null;
   tp3: number | null;
   rrRatio: number | null;
-  timeframe: string; // e.g. 'M5 / M15 / H1'
+  timeframe: string; // e.g. 'M5' or 'M5 / M15 / H1'
   generatedAt: string;
   lusakaDate: string;
   lusakaTime: string;
@@ -1662,11 +1744,23 @@ export interface CentralSignalRecord {
   howToTakeTrade: HowToTakeTradeGuide;
   source: 'AI_STRATEGY' | 'TELEGRAM' | 'MANUAL_ADMIN';
   published: boolean;
+  entryReachedAt?: string | null;
+  completedAt?: string | null;
   tp1HitAt: string | null;
   tp2HitAt: string | null;
   tp3HitAt: string | null;
   slHitAt: string | null;
-  closedOutcome: 'WIN_TP1' | 'WIN_TP2' | 'WIN_TP3' | 'LOSS_SL' | 'EXPIRED' | 'CANCELLED' | 'INVALIDATED' | 'OPEN' | null;
+  closedOutcome:
+    | 'WIN_TP1'
+    | 'WIN_TP2'
+    | 'WIN_TP3'
+    | 'LOSS_SL'
+    | 'BREAKEVEN'
+    | 'EXPIRED'
+    | 'CANCELLED'
+    | 'INVALIDATED'
+    | 'OPEN'
+    | null;
   achievedR: number | null;
   reviewReason?: string | null;
   multiTimeframeAlignment?: MultiTimeframeAlignment;
@@ -1701,8 +1795,10 @@ export interface CentralPerformanceBucket {
 export interface CentralPerformanceStats {
   totalPublishedSignals: number;
   actionableSignals: number;
+  completedSignals?: number;
   winningSignals: number;
   losingSignals: number;
+  breakevenSignals?: number;
   expiredSignals: number;
   cancelledSignals: number;
   activeOrPendingSignals: number;
@@ -1714,15 +1810,18 @@ export interface CentralPerformanceStats {
   highestTp2OnlyWins: number;
   highestTp3Wins: number;
   winRatePct: number;
+  decisiveWinRatePct?: number;
   averageRr: number;
   byInstrument: CentralPerformanceBucket[];
   byTimeframe: CentralPerformanceBucket[];
+  byMode?: Record<StrategyMode, ModePerformanceSummary>;
   methodologyNote: string;
 }
 
 export interface CentralSignalConfig {
   enabled: boolean;
   autoPublish: boolean;
+  activeMode?: StrategyMode;
   instruments: string[];
   defaultTimeframe: string;
   signalExpiryMinutes: number;
@@ -1754,6 +1853,7 @@ export interface CentralSignalsPayload {
   configSummary: {
     enabled: boolean;
     autoPublish: boolean;
+    activeMode: StrategyMode;
     instruments: string[];
     defaultTimeframe: string;
     signalExpiryMinutes: number;

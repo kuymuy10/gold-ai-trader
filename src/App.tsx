@@ -26,6 +26,8 @@ import type {
   CentralSignalsPayload,
   ConnectionSnapshot,
   PublicBusinessConfig,
+  ScheduledPerformanceReport,
+  StrategyMode,
   UserPublicProfile,
   UserSyncBundle,
 } from './types/connectivity';
@@ -118,6 +120,10 @@ export default function App() {
   const [centralPayload, setCentralPayload] = useState<CentralSignalsPayload | null>(null);
   const [centralHistory, setCentralHistory] = useState<CentralSignalRecord[]>([]);
   const [centralPerformance, setCentralPerformance] = useState<CentralPerformanceStats | null>(null);
+  const [centralDailyReport, setCentralDailyReport] = useState<ScheduledPerformanceReport | null>(null);
+  const [centralWeeklyReport, setCentralWeeklyReport] = useState<ScheduledPerformanceReport | null>(null);
+  const [centralMonthlyReport, setCentralMonthlyReport] = useState<ScheduledPerformanceReport | null>(null);
+  const [centralReports, setCentralReports] = useState<ScheduledPerformanceReport[]>([]);
   const [centralNotifications, setCentralNotifications] = useState<CentralNotificationRecord[]>([]);
   const [centralAnalysis, setCentralAnalysis] = useState<CentralMarketAnalysisSnapshot | null>(null);
   const [centralLoading, setCentralLoading] = useState(false);
@@ -234,8 +240,21 @@ export default function App() {
         }
       }
       if (responses[1]?.ok) {
-        const perfJson = (await responses[1].json()) as { ok?: boolean; performance?: CentralPerformanceStats };
-        if (perfJson.ok && perfJson.performance) setCentralPerformance(perfJson.performance);
+        const perfJson = (await responses[1].json()) as {
+          ok?: boolean;
+          performance?: CentralPerformanceStats;
+          daily?: ScheduledPerformanceReport | null;
+          weekly?: ScheduledPerformanceReport | null;
+          monthly?: ScheduledPerformanceReport | null;
+          reports?: ScheduledPerformanceReport[];
+        };
+        if (perfJson.ok) {
+          if (perfJson.performance) setCentralPerformance(perfJson.performance);
+          if (perfJson.daily !== undefined) setCentralDailyReport(perfJson.daily);
+          if (perfJson.weekly !== undefined) setCentralWeeklyReport(perfJson.weekly);
+          if (perfJson.monthly !== undefined) setCentralMonthlyReport(perfJson.monthly);
+          if (Array.isArray(perfJson.reports)) setCentralReports(perfJson.reports);
+        }
       }
       if (includeDetails) {
         if (responses[2]?.ok) {
@@ -813,6 +832,11 @@ export default function App() {
           {(activeTab === 'dashboard' || activeTab === 'signals') && (
             <SignalsDashboardView
               mode={activeTab}
+              activeMode={
+                (centralPayload?.configSummary?.activeMode ??
+                  centralAnalysis?.activeMode ??
+                  'BALANCED') as StrategyMode
+              }
               monitoring={centralPayload?.monitoring ?? null}
               latestActiveSignal={centralPayload?.latestActiveSignal ?? null}
               activeSignals={centralPayload?.activeSignals ?? []}
@@ -829,6 +853,11 @@ export default function App() {
           {activeTab === 'smc' && (
             <SmcAnalysisView
               analysis={centralAnalysis ?? centralPayload?.analysis ?? null}
+              activeMode={
+                (centralPayload?.configSummary?.activeMode ??
+                  centralAnalysis?.activeMode ??
+                  'BALANCED') as StrategyMode
+              }
               symbol={snapshot?.config?.symbol || 'XAUUSD'}
               closedCandles={snapshot?.bot?.closedCandles ?? []}
               currentCandle={snapshot?.bot?.currentCandle ?? null}
@@ -871,6 +900,16 @@ export default function App() {
           {activeTab === 'performance' && (
             <CentralPerformanceView
               performance={centralPerformance}
+              daily={centralDailyReport}
+              weekly={centralWeeklyReport}
+              monthly={centralMonthlyReport}
+              reports={centralReports}
+              signals={centralHistory}
+              activeMode={
+                (centralPayload?.configSummary?.activeMode ??
+                  centralAnalysis?.activeMode ??
+                  'BALANCED') as StrategyMode
+              }
               isLoading={centralLoading && !centralPerformance}
             />
           )}

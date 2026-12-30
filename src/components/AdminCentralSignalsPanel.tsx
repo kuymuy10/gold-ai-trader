@@ -19,7 +19,11 @@ import type {
   CentralPerformanceStats,
   CentralSignalConfig,
   CentralSignalRecord,
+  ScheduledPerformanceReport,
+  ScheduledReportPeriod,
   SignalDeliveryLogEntry,
+  StrategyMode,
+  StrategyModeChangeRecord,
   TelegramChannelPublicConfig,
 } from '../types/connectivity';
 import { AdminDistributionPanel } from './AdminDistributionPanel';
@@ -27,6 +31,9 @@ import { formatDualTimestamp } from '../utils/timeFormat';
 
 interface AdminSignalsResponse {
   ok: boolean;
+  activeMode?: StrategyMode;
+  strategyModeHistory?: StrategyModeChangeRecord[];
+  reports?: ScheduledPerformanceReport[];
   config: CentralSignalConfig;
   monitoring: CentralMonitoringState;
   performance: CentralPerformanceStats;
@@ -327,6 +334,91 @@ export function AdminCentralSignalsPanel() {
     }
   };
 
+  const handleSwitchMode = async (mode: StrategyMode) => {
+    setBusy(true);
+    setFeedback(null);
+    setError(null);
+    try {
+      const res = await fetch('/api/admin/strategy-mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        activeMode?: StrategyMode;
+        changed?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !json.ok) {
+        setError(json.error || `Failed to switch strategy mode to ${mode}`);
+        return;
+      }
+      setFeedback(
+        json.changed
+          ? `Global trading strategy mode switched to ${mode} MODE. All subscriber dashboards and future signals updated.`
+          : `Global trading strategy mode is already ${mode} MODE.`
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to switch strategy mode');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGenerateReport = async (period: ScheduledReportPeriod, sendToTelegram: boolean) => {
+    setBusy(true);
+    setFeedback(null);
+    setError(null);
+    try {
+      const res = await fetch('/api/admin/reports/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ period, sendToTelegram }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        report?: ScheduledPerformanceReport;
+      };
+      if (!res.ok || !json.ok || !json.report) {
+        setError(json.error || `Failed to generate ${period} report`);
+        return;
+      }
+      const tgNote = sendToTelegram
+        ? json.report.telegramSent
+          ? ` Sent to Telegram (msg #${json.report.telegramMessageId}).`
+          : ` Telegram send failed: ${json.report.telegramError || 'not sent'}.`
+        : ' Saved in report history.';
+      setFeedback(`${period} performance report generated (${json.report.totalSignals} signals, ${json.report.winRatePct.toFixed(1)}% win rate).${tgNote}`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to generate performance report');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const activeMode: StrategyMode = data?.activeMode || data?.config?.activeMode || 'BALANCED';
+  const modeOptions: Array<{ mode: StrategyMode; label: string; desc: string }> = [
+    {
+      mode: 'STRICT',
+      label: 'STRICT MODE',
+      desc: 'High selectivity. SMC + EMA 9/21 alignment + Stochastic + H1/M15/M5 agreement all compulsory.',
+    },
+    {
+      mode: 'BALANCED',
+      label: 'BALANCED MODE',
+      desc: 'Initial default. SMC + Stochastic compulsory. EMA 9/21 supporting only (does not block valid setups).',
+    },
+    {
+      mode: 'EASY',
+      label: 'EASY MODE',
+      desc: 'Flexible. SMC + Stochastic compulsory. EMA 9/21 completely excluded from entry qualification.',
+    },
+  ];
+
   return (
     <section className="bg-[#111722] border border-[#D4A853]/35 rounded-lg p-4 sm:p-6 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
@@ -377,6 +469,100 @@ export function AdminCentralSignalsPanel() {
           {error}
         </div>
       )}
+
+      {/* Dedicated Administrator Trading Strategy Mode Control */}
+      <div className="rounded-lg border border-[#D4A853]/40 bg-[#0B0F17] p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-display font-bold uppercase tracking-wider text-[#E5B85C]">
+              Trading Strategy Mode
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Changes apply globally to all subsequent signal generation, subscriber dashboards, and Telegram labels. Historical signals keep their original mode.
+            </p>
+          </div>
+          <span className="px-2.5 py-1 rounded text-xs font-mono font-bold border border-[#D4A853]/50 bg-[#D4A853]/15 text-[#E5B85C]">
+            ACTIVE: {activeMode} MODE
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {modeOptions.map((opt) => {
+            const isActive = activeMode === opt.mode;
+            return (
+              <button
+                key={opt.mode}
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSwitchMode(opt.mode)}
+                className={`text-left p-3.5 rounded-lg border transition-colors ${
+                  isActive
+                    ? 'border-[#D4A853] bg-[#D4A853]/15 text-white'
+                    : 'border-white/12 bg-[#111722] text-slate-300 hover:border-[#D4A853]/45'
+                } disabled:opacity-50`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold tracking-wider">{opt.label}</span>
+                  {isActive && (
+                    <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/35">
+                      Selected
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1.5 text-[11px] text-slate-400 leading-relaxed">{opt.desc}</p>
+              </button>
+            );
+          })}
+        </div>
+
+        {data?.strategyModeHistory && data.strategyModeHistory.length > 0 && (
+          <div className="border-t border-white/8 pt-3 space-y-2">
+            <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+              Mode Change Audit Log
+            </div>
+            <div className="max-h-36 overflow-y-auto space-y-1.5 text-[11px] font-mono">
+              {data.strategyModeHistory.slice(0, 10).map((entry) => (
+                <div
+                  key={entry.id}
+                  className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[#111722] border border-white/6 text-slate-300"
+                >
+                  <span>
+                    <strong className="text-slate-400">{entry.previousMode}</strong> →{' '}
+                    <strong className="text-[#E5B85C]">{entry.newMode}</strong>
+                  </span>
+                  <span className="text-slate-400">by {entry.changedBy}</span>
+                  <span className="text-slate-500">{entry.changedAtLusaka}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Scheduled Performance Reports Quick Trigger (Africa/Lusaka) */}
+      <div className="rounded-lg border border-white/10 bg-[#0B0F17] p-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+            Automated Telegram Performance Reports (Africa/Lusaka)
+          </div>
+          <p className="text-[11px] text-slate-400 mt-0.5">
+            Runs automatically: Daily 23:55 CAT · Weekly Monday 08:00 CAT · Monthly 1st 08:00 CAT. Trigger manually anytime below:
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {(['DAILY', 'WEEKLY', 'MONTHLY'] as ScheduledReportPeriod[]).map((period) => (
+            <button
+              key={period}
+              type="button"
+              disabled={busy}
+              onClick={() => void handleGenerateReport(period, true)}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-white/15 bg-[#111722] hover:border-[#D4A853]/50 text-[11px] font-semibold text-slate-200 disabled:opacity-50"
+            >
+              <Send className="w-3 h-3 text-[#D4A853]" /> Send {period}
+            </button>
+          ))}
+        </div>
+      </div>
 
       {data && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
