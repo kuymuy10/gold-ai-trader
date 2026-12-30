@@ -5,6 +5,7 @@ import type {
   SignalDeliveryEventKey,
 } from '../src/types/connectivity.ts';
 import { getLusakaClock } from '../src/utils/strategyEngine.ts';
+import { calculateSignalRiskReward } from '../src/utils/riskReward.ts';
 import { appendSignalDeliveryLog, getCentralStoreSlice, saveStoreNow } from './businessStore.ts';
 import { publishTelegramSignalEvent } from './telegramChannelPublisher.ts';
 
@@ -127,16 +128,22 @@ export function applySignalCorrection(
     signal.invalidationReason = patch.invalidationReason;
   }
 
-  if (
-    typeof signal.entryPrice === 'number' &&
-    typeof signal.stopLoss === 'number' &&
-    typeof (signal.tp3 ?? signal.tp2 ?? signal.tp1) === 'number'
-  ) {
-    const target = (signal.tp3 ?? signal.tp2 ?? signal.tp1)!;
-    const stopDist = Math.abs(signal.entryPrice - signal.stopLoss);
-    if (stopDist > 0) {
-      signal.rrRatio = Math.round((Math.abs(target - signal.entryPrice) / stopDist) * 100) / 100;
-    }
+  const recalculatedRr = calculateSignalRiskReward({
+    direction: signal.direction,
+    entryPrice: signal.entryPrice,
+    stopLoss: signal.stopLoss,
+    tp1: signal.tp1,
+    tp2: signal.tp2,
+    tp3: signal.tp3,
+    actualEntryPrice: signal.entryFilledPrice ?? signal.entryPrice,
+    actualExitPrice: signal.exitPrice ?? null,
+    transactionCostPoints: signal.riskReward?.transactionCostPoints ?? null,
+    minRrConfig: getCentralStoreSlice().centralSignalConfig.minRrConfig,
+  });
+  signal.riskReward = recalculatedRr;
+  signal.rrRatio = recalculatedRr.plannedRr;
+  if (recalculatedRr.achievedRr !== null) {
+    signal.achievedR = recalculatedRr.achievedRr;
   }
 
   const after = {

@@ -64,6 +64,11 @@ export function AdminCentralSignalsPanel() {
   const [stochD, setStochD] = useState('3');
   const [aiThreshold, setAiThreshold] = useState('70');
   const [useGeminiOnEval, setUseGeminiOnEval] = useState(true);
+  const [minTp1Rr, setMinTp1Rr] = useState('1');
+  const [minTp2Rr, setMinTp2Rr] = useState('2');
+  const [minTp3Rr, setMinTp3Rr] = useState('3');
+  const [enforceMinRr, setEnforceMinRr] = useState(true);
+  const [txCostPts, setTxCostPts] = useState('');
 
   // Broadcast announcement state
   const [announceTitle, setAnnounceTitle] = useState('');
@@ -100,6 +105,17 @@ export function AdminCentralSignalsPanel() {
       setStochK(String(emaPro.stochK));
       setStochD(String(emaPro.stochD));
       setAiThreshold(String(emaPro.aiConfidenceThreshold));
+    }
+    if (cfg.minRrConfig) {
+      setMinTp1Rr(String(cfg.minRrConfig.minTp1Rr ?? 1));
+      setMinTp2Rr(String(cfg.minRrConfig.minTp2Rr ?? 2));
+      setMinTp3Rr(String(cfg.minRrConfig.minTp3Rr ?? 3));
+      setEnforceMinRr(cfg.minRrConfig.enforceMinimumRr !== false);
+      setTxCostPts(
+        typeof cfg.minRrConfig.transactionCostPoints === 'number'
+          ? String(cfg.minRrConfig.transactionCostPoints)
+          : ''
+      );
     }
   };
 
@@ -400,6 +416,57 @@ export function AdminCentralSignalsPanel() {
     }
   };
 
+  const handleSaveRrConfig = async () => {
+    setFeedback(null);
+    setError(null);
+    const r1 = Number(minTp1Rr);
+    const r2 = Number(minTp2Rr);
+    const r3 = Number(minTp3Rr);
+    if (!Number.isFinite(r1) || r1 < 0.25 || r1 > 20 || !Number.isFinite(r2) || r2 < 0.25 || r2 > 20 || !Number.isFinite(r3) || r3 < 0.25 || r3 > 20) {
+      setError('Minimum RR values must be numbers between 0.25 and 20.');
+      return;
+    }
+    if (r1 > r2 || r2 > r3) {
+      setError('Minimum RR ratios must be in ascending order (TP1 ≤ TP2 ≤ TP3).');
+      return;
+    }
+    const costTrim = txCostPts.trim();
+    let parsedCost: number | null = null;
+    if (costTrim !== '') {
+      const c = Number(costTrim);
+      if (!Number.isFinite(c) || c < 0 || c > 50) {
+        setError('Transaction cost points must be a non-negative number (0–50) or left blank.');
+        return;
+      }
+      parsedCost = c;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch('/api/admin/rr-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          minTp1Rr: r1,
+          minTp2Rr: r2,
+          minTp3Rr: r3,
+          enforceMinimumRr: enforceMinRr,
+          transactionCostPoints: parsedCost,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setError(json.error || 'Could not save minimum RR rules');
+        return;
+      }
+      setFeedback('Minimum Risk-to-Reward rules saved for all future signals.');
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save RR rules');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const activeMode: StrategyMode = data?.activeMode || data?.config?.activeMode || 'BALANCED';
   const modeOptions: Array<{ mode: StrategyMode; label: string; desc: string }> = [
     {
@@ -561,6 +628,88 @@ export function AdminCentralSignalsPanel() {
               <Send className="w-3 h-3 text-[#D4A853]" /> Send {period}
             </button>
           ))}
+        </div>
+      </div>
+
+      {/* Admin Minimum Risk-to-Reward Configuration */}
+      <div className="rounded-lg border border-white/10 bg-[#0B0F17] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+              Minimum Risk-to-Reward (RR) Requirements
+            </div>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Signals are never artificially stretched past structure. When enforcement is on, setups below these ratios are rejected.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleSaveRrConfig()}
+            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#D4A853] hover:bg-[#E0B866] text-[#0B0F17] text-[11px] font-bold disabled:opacity-50"
+          >
+            <Save className="w-3.5 h-3.5" /> Save RR Rules
+          </button>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+          <label className="space-y-1">
+            <span className="text-[10px] uppercase tracking-wider text-slate-400">Min TP1 RR</span>
+            <input
+              type="number"
+              min="0.25"
+              max="20"
+              step="0.25"
+              value={minTp1Rr}
+              onChange={(e) => setMinTp1Rr(e.target.value)}
+              className="w-full min-h-[38px] px-2.5 rounded bg-[#111722] border border-white/15 font-mono text-white"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[10px] uppercase tracking-wider text-slate-400">Min TP2 RR</span>
+            <input
+              type="number"
+              min="0.25"
+              max="20"
+              step="0.25"
+              value={minTp2Rr}
+              onChange={(e) => setMinTp2Rr(e.target.value)}
+              className="w-full min-h-[38px] px-2.5 rounded bg-[#111722] border border-white/15 font-mono text-white"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[10px] uppercase tracking-wider text-slate-400">Min TP3 RR</span>
+            <input
+              type="number"
+              min="0.25"
+              max="20"
+              step="0.25"
+              value={minTp3Rr}
+              onChange={(e) => setMinTp3Rr(e.target.value)}
+              className="w-full min-h-[38px] px-2.5 rounded bg-[#111722] border border-white/15 font-mono text-white"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[10px] uppercase tracking-wider text-slate-400">Cost (pts, optional)</span>
+            <input
+              type="number"
+              min="0"
+              max="50"
+              step="0.05"
+              placeholder="None"
+              value={txCostPts}
+              onChange={(e) => setTxCostPts(e.target.value)}
+              className="w-full min-h-[38px] px-2.5 rounded bg-[#111722] border border-white/15 font-mono text-white"
+            />
+          </label>
+          <label className="flex items-center gap-2 pt-4 text-slate-300 col-span-2 sm:col-span-1">
+            <input
+              type="checkbox"
+              checked={enforceMinRr}
+              onChange={(e) => setEnforceMinRr(e.target.checked)}
+              className="accent-[#D4A853]"
+            />
+            <span className="text-[11px]">Reject below min RR</span>
+          </label>
         </div>
       </div>
 

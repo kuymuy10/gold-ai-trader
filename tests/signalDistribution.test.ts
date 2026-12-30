@@ -157,16 +157,17 @@ describe('Telegram-Only Signal Formatting & Connection Test', () => {
     });
     const text = formatTelegramSignalMessage(sig, 'CREATED');
     assert.match(text, /^GOLD AI TRADER/m);
+    assert.match(text, /^🟢 BUY XAUUSD$/m);
+    assert.match(text, /^📍 ENTRY: 2650\.00$/m);
+    assert.match(text, /^🛑 SL: 2640\.00$/m);
+    assert.match(text, /^🎯 TP1: 2660\.00 \| RR 1:1$/m);
+    assert.match(text, /^🎯 TP2: 2670\.00 \| RR 1:2$/m);
+    assert.match(text, /^🎯 TP3: 2680\.00 \| RR 1:3$/m);
+    assert.match(text, /^⚖️ RISK: 10\.00 points$/m);
     assert.match(text, /^MODE: BALANCED$/m);
-    assert.match(text, /^BUY XAUUSD$/m);
-    assert.match(text, /^ENTRY: 2650\.00$/m);
-    assert.match(text, /^SL: 2640\.00$/m);
-    assert.match(text, /^TP1: 2660\.00$/m);
-    assert.match(text, /^TP2: 2670\.00$/m);
-    assert.match(text, /^TP3: 2680\.00$/m);
     assert.match(text, /^TIMEFRAME: M5$/m);
     assert.match(text, /^SIGNAL ID: sig-gold-001$/m);
-    assert.match(text, /^STATUS: ACTIVE$/m);
+    assert.match(text, /^STATUS: 🟢 ACTIVE$/m);
     // No SMC/EMA/Stochastic/AI explanations or HTML tags in Telegram
     assert.ok(!/<b>|<\/b>|<code>/i.test(text));
     assert.ok(!/EMA|SMC|RSI|Stochastic|AI Confirmation|Strategy Breakdown|Confidence/i.test(text));
@@ -494,8 +495,8 @@ describe('End-to-End Strategy Evaluation -> Telegram Lifecycle Pipeline', () => 
     enqueueSignalDeliveryEvent(sig, 'CREATED', sig.rationale, t0);
     await processSignalDeliveryQueues({ signalsOverride: [sig], nowMs: t0, skipPersist: true, telegramSender: mockTgSend });
     assert.equal(sentMessages.length, 1);
-    assert.match(sentMessages[0], /BUY XAUUSD/);
-    assert.match(sentMessages[0], /STATUS: ACTIVE/);
+    assert.match(sentMessages[0], /🟢 BUY XAUUSD/);
+    assert.match(sentMessages[0], /STATUS: 🟢 ACTIVE/);
 
     // Step through real TickerAll price monitoring transitions
     const priceSteps = [2650.5, 2660.2, 2670.4, 2680.6];

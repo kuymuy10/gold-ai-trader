@@ -12,6 +12,7 @@ import {
   mergeEmaProConfig,
 } from '../src/utils/emaStochasticPro.ts';
 import { DEFAULT_ADMIN_SPREAD_POLICY } from '../src/utils/dynamicSpread.ts';
+import { DEFAULT_MIN_RR_CONFIG, normalizeMinRrConfig } from '../src/utils/riskReward.ts';
 import type {
   AdminSpreadPolicy,
   AdminUserRow,
@@ -22,6 +23,7 @@ import type {
   CentralNotificationRecord,
   CentralSignalConfig,
   CentralSignalRecord,
+  MinimumRrSettings,
   DaySessionLevels,
   MasterConfigSyncBundle,
   MoMoConfig,
@@ -505,6 +507,7 @@ export function createDefaultCentralSignalConfig(): CentralSignalConfig {
     enabled: true,
     autoPublish: true,
     activeMode: 'BALANCED',
+    minRrConfig: { ...DEFAULT_MIN_RR_CONFIG },
     instruments: ['XAUUSD'],
     defaultTimeframe: 'M5 / M15 / H1',
     signalExpiryMinutes: 15,
@@ -905,6 +908,9 @@ export function getCentralStoreSlice() {
   ) {
     storeData.centralSignalConfig.activeMode = 'BALANCED';
   }
+  storeData.centralSignalConfig.minRrConfig = normalizeMinRrConfig(
+    storeData.centralSignalConfig.minRrConfig
+  );
   if (!Array.isArray(storeData.strategyModeHistory)) {
     storeData.strategyModeHistory = [];
   }
@@ -938,6 +944,24 @@ export function getActiveStrategyMode(): StrategyMode {
 
 export function getStrategyModeHistory(): StrategyModeChangeRecord[] {
   return getCentralStoreSlice().strategyModeHistory;
+}
+
+export function getMinRrConfig(): MinimumRrSettings {
+  const cfg = getCentralStoreSlice().centralSignalConfig;
+  return normalizeMinRrConfig(cfg.minRrConfig);
+}
+
+export function setMinRrConfig(
+  patch: Partial<MinimumRrSettings>,
+  updatedBy = 'Admin'
+): MinimumRrSettings {
+  const slice = getCentralStoreSlice();
+  const next = normalizeMinRrConfig(patch, normalizeMinRrConfig(slice.centralSignalConfig.minRrConfig));
+  slice.centralSignalConfig.minRrConfig = next;
+  slice.centralSignalConfig.updatedAt = new Date().toISOString();
+  slice.centralSignalConfig.updatedBy = updatedBy;
+  saveStoreNow();
+  return next;
 }
 
 export function setActiveStrategyMode(params: {

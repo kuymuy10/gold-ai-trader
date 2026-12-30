@@ -1641,6 +1641,31 @@ export interface StrategyModeChangeRecord {
 
 export type ScheduledReportPeriod = 'DAILY' | 'WEEKLY' | 'MONTHLY';
 
+export interface MinimumRrSettings {
+  minTp1Rr: number;
+  minTp2Rr: number;
+  minTp3Rr: number;
+  enforceMinimumRr: boolean;
+  transactionCostPoints?: number | null;
+}
+
+export interface SignalRiskRewardSummary {
+  riskPoints: number | null;
+  tp1RewardPoints: number | null;
+  tp2RewardPoints: number | null;
+  tp3RewardPoints: number | null;
+  tp1Rr: number | null;
+  tp2Rr: number | null;
+  tp3Rr: number | null;
+  plannedRr: number | null;
+  achievedRr: number | null;
+  realizedRr: number | null;
+  transactionCostPoints?: number | null;
+  plannedColor: 'GREEN' | 'BLUE' | 'YELLOW' | 'RED' | 'NONE';
+  meetsMinimumRr: boolean;
+  validationNotes?: string[];
+}
+
 export interface ModePerformanceSummary {
   mode: StrategyMode;
   totalSignals: number;
@@ -1655,6 +1680,12 @@ export interface ModePerformanceSummary {
   tp2Hits: number;
   tp3Hits: number;
   slHits: number;
+  tp1HitPct?: number;
+  tp2HitPct?: number;
+  tp3HitPct?: number;
+  averagePlannedRr?: number;
+  averageAchievedRr?: number;
+  averageRealizedRr?: number;
   winRatePct: number;
   decisiveWinRatePct: number;
 }
@@ -1680,6 +1711,12 @@ export interface ScheduledPerformanceReport {
   tp2Hits: number;
   tp3Hits: number;
   slHits: number;
+  tp1HitPct?: number;
+  tp2HitPct?: number;
+  tp3HitPct?: number;
+  averagePlannedRr?: number;
+  averageAchievedRr?: number;
+  averageRealizedRr?: number;
   winRatePct: number;
   decisiveWinRatePct: number;
   byMode: Record<StrategyMode, ModePerformanceSummary>;
@@ -1762,6 +1799,9 @@ export interface CentralSignalRecord {
     | 'OPEN'
     | null;
   achievedR: number | null;
+  entryFilledPrice?: number | null;
+  exitPrice?: number | null;
+  riskReward?: SignalRiskRewardSummary | null;
   reviewReason?: string | null;
   multiTimeframeAlignment?: MultiTimeframeAlignment;
   telegramDelivery?: ChannelDeliveryState;
@@ -1806,12 +1846,18 @@ export interface CentralPerformanceStats {
   tp2Hits: number;
   tp3Hits: number;
   slHits: number;
+  tp1HitPct?: number;
+  tp2HitPct?: number;
+  tp3HitPct?: number;
   highestTp1OnlyWins: number;
   highestTp2OnlyWins: number;
   highestTp3Wins: number;
   winRatePct: number;
   decisiveWinRatePct?: number;
   averageRr: number;
+  averagePlannedRr?: number;
+  averageAchievedRr?: number;
+  averageRealizedRr?: number;
   byInstrument: CentralPerformanceBucket[];
   byTimeframe: CentralPerformanceBucket[];
   byMode?: Record<StrategyMode, ModePerformanceSummary>;
@@ -1822,6 +1868,7 @@ export interface CentralSignalConfig {
   enabled: boolean;
   autoPublish: boolean;
   activeMode?: StrategyMode;
+  minRrConfig?: MinimumRrSettings;
   instruments: string[];
   defaultTimeframe: string;
   signalExpiryMinutes: number;
@@ -1854,6 +1901,7 @@ export interface CentralSignalsPayload {
     enabled: boolean;
     autoPublish: boolean;
     activeMode: StrategyMode;
+    minRrConfig?: MinimumRrSettings;
     instruments: string[];
     defaultTimeframe: string;
     signalExpiryMinutes: number;

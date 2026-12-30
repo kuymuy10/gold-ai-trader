@@ -36,6 +36,12 @@ import {
   mergeEmaProConfig,
 } from '../src/utils/emaStochasticPro.ts';
 import { getLusakaClock, round2 } from '../src/utils/strategyEngine.ts';
+import {
+  calculateSignalRiskReward,
+  DEFAULT_MIN_RR_CONFIG,
+  formatRrRatio,
+  normalizeMinRrConfig,
+} from '../src/utils/riskReward.ts';
 import { reviewTradeWithGeminiApprover } from './geminiApprover.ts';
 
 export interface CentralSignalStoreSlice {
@@ -232,6 +238,20 @@ export function monitorCentralSignalsWithLivePrice(params: {
       livePrice <= zoneMax
     ) {
       if (!sig.entryReachedAt) sig.entryReachedAt = nowIso;
+      if (typeof sig.entryFilledPrice !== 'number' || !Number.isFinite(sig.entryFilledPrice)) {
+        sig.entryFilledPrice = round2(livePrice);
+      }
+      sig.riskReward = calculateSignalRiskReward({
+        direction: sig.direction,
+        entryPrice: sig.entryPrice,
+        stopLoss: sig.stopLoss,
+        tp1: sig.tp1,
+        tp2: sig.tp2,
+        tp3: sig.tp3,
+        actualEntryPrice: sig.entryFilledPrice,
+        actualExitPrice: sig.exitPrice ?? null,
+        transactionCostPoints: sig.riskReward?.transactionCostPoints ?? null,
+      });
       pushStatus(
         'ENTRY_REACHED',
         livePrice,
@@ -280,20 +300,40 @@ export function monitorCentralSignalsWithLivePrice(params: {
     }
 
     if (slHit) {
+      const actualEntry = sig.entryFilledPrice ?? sig.entryPrice;
       const slAtBreakeven =
         sig.entryPrice !== null &&
         sig.stopLoss !== null &&
         Math.abs(sig.stopLoss - sig.entryPrice) <= 0.15;
+      sig.exitPrice = round2(livePrice);
+      const rrSnap = calculateSignalRiskReward({
+        direction: sig.direction,
+        entryPrice: sig.entryPrice,
+        stopLoss: sig.stopLoss,
+        tp1: sig.tp1,
+        tp2: sig.tp2,
+        tp3: sig.tp3,
+        actualEntryPrice: actualEntry,
+        actualExitPrice: sig.exitPrice,
+        transactionCostPoints: sig.riskReward?.transactionCostPoints ?? null,
+      });
+      sig.riskReward = rrSnap;
       if (sig.tp2HitAt) {
         sig.closedOutcome = 'WIN_TP2';
+        sig.achievedR = rrSnap.achievedRr ?? sig.achievedR;
       } else if (sig.tp1HitAt) {
         sig.closedOutcome = 'WIN_TP1';
+        sig.achievedR = rrSnap.achievedRr ?? sig.achievedR;
       } else if (slAtBreakeven) {
         sig.closedOutcome = 'BREAKEVEN';
         sig.achievedR = 0;
+        sig.riskReward.achievedRr = 0;
+        if (!sig.riskReward.transactionCostPoints) {
+          sig.riskReward.realizedRr = 0;
+        }
       } else {
         sig.closedOutcome = 'LOSS_SL';
-        sig.achievedR = -1;
+        sig.achievedR = rrSnap.achievedRr ?? -1;
       }
       sig.slHitAt = nowIso;
       sig.completedAt = nowIso;
@@ -323,10 +363,24 @@ export function monitorCentralSignalsWithLivePrice(params: {
       sig.tp3HitAt = nowIso;
       sig.closedOutcome = 'WIN_TP3';
       sig.completedAt = nowIso;
+      sig.exitPrice = round2(livePrice);
+      const rrSnap = calculateSignalRiskReward({
+        direction: sig.direction,
+        entryPrice: sig.entryPrice,
+        stopLoss: sig.stopLoss,
+        tp1: sig.tp1,
+        tp2: sig.tp2,
+        tp3: sig.tp3,
+        actualEntryPrice: sig.entryFilledPrice ?? sig.entryPrice,
+        actualExitPrice: sig.exitPrice,
+        transactionCostPoints: sig.riskReward?.transactionCostPoints ?? null,
+      });
+      sig.riskReward = rrSnap;
       sig.achievedR =
-        stopDist && sig.entryPrice !== null
+        rrSnap.achievedRr ??
+        (stopDist && sig.entryPrice !== null
           ? round2(Math.abs(sig.tp3 - sig.entryPrice) / stopDist)
-          : sig.rrRatio;
+          : sig.rrRatio);
       pushStatus(
         'TP3_HIT',
         livePrice,
@@ -346,10 +400,24 @@ export function monitorCentralSignalsWithLivePrice(params: {
       if (!sig.tp1HitAt) sig.tp1HitAt = nowIso;
       sig.tp2HitAt = nowIso;
       sig.closedOutcome = sig.tp3 !== null ? 'OPEN' : 'WIN_TP2';
+      if (sig.tp3 === null) sig.exitPrice = round2(livePrice);
+      const rrSnap = calculateSignalRiskReward({
+        direction: sig.direction,
+        entryPrice: sig.entryPrice,
+        stopLoss: sig.stopLoss,
+        tp1: sig.tp1,
+        tp2: sig.tp2,
+        tp3: sig.tp3,
+        actualEntryPrice: sig.entryFilledPrice ?? sig.entryPrice,
+        actualExitPrice: round2(livePrice),
+        transactionCostPoints: sig.riskReward?.transactionCostPoints ?? null,
+      });
+      sig.riskReward = rrSnap;
       sig.achievedR =
-        stopDist && sig.entryPrice !== null
+        rrSnap.achievedRr ??
+        (stopDist && sig.entryPrice !== null
           ? round2(Math.abs(sig.tp2 - sig.entryPrice) / stopDist)
-          : sig.rrRatio;
+          : sig.rrRatio);
       pushStatus(
         'TP2_HIT',
         livePrice,
@@ -368,10 +436,23 @@ export function monitorCentralSignalsWithLivePrice(params: {
     ) {
       sig.tp1HitAt = nowIso;
       sig.closedOutcome = 'OPEN';
+      const rrSnap = calculateSignalRiskReward({
+        direction: sig.direction,
+        entryPrice: sig.entryPrice,
+        stopLoss: sig.stopLoss,
+        tp1: sig.tp1,
+        tp2: sig.tp2,
+        tp3: sig.tp3,
+        actualEntryPrice: sig.entryFilledPrice ?? sig.entryPrice,
+        actualExitPrice: round2(livePrice),
+        transactionCostPoints: sig.riskReward?.transactionCostPoints ?? null,
+      });
+      sig.riskReward = rrSnap;
       sig.achievedR =
-        stopDist && sig.entryPrice !== null
+        rrSnap.achievedRr ??
+        (stopDist && sig.entryPrice !== null
           ? round2(Math.abs(sig.tp1 - sig.entryPrice) / stopDist)
-          : 1.5;
+          : 1);
       pushStatus(
         'TP1_HIT',
         livePrice,
@@ -587,32 +668,87 @@ export async function evaluateCentralSignalOnce(params: {
   }
 
   const spec = symbolSpec ?? DEFAULT_SYMBOL_SPEC;
+  const minRrConfig = normalizeMinRrConfig(config.minRrConfig, DEFAULT_MIN_RR_CONFIG);
   const entryPrice = centralEval.signal.entry;
   const stopLoss = centralEval.signal.stop;
-  const tp1 = centralEval.signal.tp1;
-  const tp2 = centralEval.signal.tp2;
+  let tp1 = centralEval.signal.tp1;
+  let tp2 = centralEval.signal.tp2;
   let tp3 = centralEval.signal.tp3 ?? null;
-  if (
-    tp3 === null &&
-    entryPrice !== null &&
-    stopLoss !== null &&
-    tp2 !== null
-  ) {
+
+  // Build realistic targets prioritized around configured minimum RR ratios (default 1:1 / 1:2 / 1:3)
+  // without artificially stretching targets past real structural barriers.
+  if (entryPrice !== null && stopLoss !== null) {
     const slDist = Math.abs(entryPrice - stopLoss);
-    if (slDist > 0.1) {
-      const extRr = 3.5;
-      const fallbackTp3 =
-        finalAction === 'BUY'
-          ? roundToDigits(entryPrice + slDist * extRr, spec.digits)
-          : roundToDigits(entryPrice - slDist * extRr, spec.digits);
-      const structuralTarget = analysis.liquidityAnalysis.potentialTargets.find((t) =>
-        finalAction === 'BUY'
-          ? t.side === 'ABOVE' && t.price > tp2 + slDist * 0.25 && t.price <= entryPrice + slDist * 4.5
-          : t.side === 'BELOW' && t.price < tp2 - slDist * 0.25 && t.price >= entryPrice - slDist * 4.5
-      );
-      tp3 = structuralTarget ? roundToDigits(structuralTarget.price, spec.digits) : fallbackTp3;
+    if (slDist > 0.01) {
+      const sign = finalAction === 'BUY' ? 1 : -1;
+      const defaultTp1 = roundToDigits(entryPrice + sign * slDist * minRrConfig.minTp1Rr, spec.digits);
+      const defaultTp2 = roundToDigits(entryPrice + sign * slDist * minRrConfig.minTp2Rr, spec.digits);
+      const defaultTp3 = roundToDigits(entryPrice + sign * slDist * minRrConfig.minTp3Rr, spec.digits);
+
+      const pools = analysis.liquidityAnalysis.potentialTargets
+        .filter((t) => (finalAction === 'BUY' ? t.side === 'ABOVE' && t.price > entryPrice : t.side === 'BELOW' && t.price < entryPrice))
+        .sort((a, b) => (finalAction === 'BUY' ? a.price - b.price : b.price - a.price));
+
+      // Use realistic liquidity targets when they align cleanly with minimum RR; never stretch past a closer structural ceiling
+      const nearCeiling = pools.find((p) => Math.abs(p.price - entryPrice) >= slDist * 0.5);
+      const midPool = pools.find((p) => Math.abs(p.price - entryPrice) >= slDist * minRrConfig.minTp2Rr);
+      const farPool = pools.find((p) => Math.abs(p.price - entryPrice) >= slDist * minRrConfig.minTp3Rr);
+
+      tp1 = defaultTp1;
+      if (midPool && Math.abs(midPool.price - entryPrice) <= slDist * (minRrConfig.minTp2Rr + 1.0)) {
+        tp2 = roundToDigits(midPool.price, spec.digits);
+      } else {
+        tp2 = defaultTp2;
+      }
+
+      const tp2Dist = Math.abs(tp2 - entryPrice);
+      if (
+        farPool &&
+        Math.abs(farPool.price - entryPrice) > tp2Dist + slDist * 0.25 &&
+        Math.abs(farPool.price - entryPrice) <= slDist * (minRrConfig.minTp3Rr + 2.0)
+      ) {
+        tp3 = roundToDigits(farPool.price, spec.digits);
+      } else if (pools.length > 0) {
+        const furthestPool = pools[pools.length - 1];
+        const furthestDist = Math.abs(furthestPool.price - entryPrice);
+        // Never artificially stretch past the furthest confirmed structural ceiling when it's strictly beyond TP2 yet closer than TP3
+        if (furthestDist > tp2Dist + 1e-6 && furthestDist < slDist * minRrConfig.minTp3Rr) {
+          tp3 = roundToDigits(furthestPool.price, spec.digits);
+        } else {
+          tp3 = defaultTp3;
+        }
+      } else {
+        tp3 = defaultTp3;
+      }
+
+      // If structure offers a hard closer ceiling below minimum TP1, surface realistic TP1
+      if (nearCeiling && Math.abs(nearCeiling.price - entryPrice) < slDist * minRrConfig.minTp1Rr) {
+        tp1 = roundToDigits(nearCeiling.price, spec.digits);
+      }
     }
   }
+
+  const riskReward = calculateSignalRiskReward({
+    direction: finalAction,
+    entryPrice,
+    stopLoss,
+    tp1,
+    tp2,
+    tp3,
+    minRrConfig,
+  });
+
+  if (minRrConfig.enforceMinimumRr && !riskReward.meetsMinimumRr) {
+    analysis.finalVerdict.action = 'WAIT';
+    analysis.finalVerdict.confirmationsSufficient = false;
+    analysis.finalVerdict.headline = `WAIT — Below minimum RR requirement (${formatRrRatio(minRrConfig.minTp1Rr)} / ${formatRrRatio(minRrConfig.minTp2Rr)} / ${formatRrRatio(minRrConfig.minTp3Rr)})`;
+    analysis.finalVerdict.whatToWaitFor = riskReward.validationNotes.join(' ') || 'Wait for a setup where market structure supports the configured minimum Risk-to-Reward ratios.';
+    if (analysis.multiTimeframeAlignment) {
+      analysis.multiTimeframeAlignment.rejectionReasons.push(...riskReward.validationNotes);
+    }
+    return { analysis, createdSignal: null, emittedNotification: null, changed: true };
+  }
+
   const zoneHalf = Math.max(0.5, round2((centralEval.analysis.m5.atr ?? 1.2) * 0.45));
   const entryZoneMin = entryPrice !== null ? roundToDigits(entryPrice - zoneHalf, spec.digits) : null;
   const entryZoneMax = entryPrice !== null ? roundToDigits(entryPrice + zoneHalf, spec.digits) : null;
@@ -620,7 +756,7 @@ export async function evaluateCentralSignalOnce(params: {
   const conf = buildConfidenceBreakdown({
     emaAnalysis: centralEval.analysis,
     rsiM15: analysis.momentumAndVolatility.rsi14M15,
-    signal: { ...centralEval.signal, action: finalAction, tp3 },
+    signal: { ...centralEval.signal, action: finalAction, tp1, tp2, tp3, rrRatio: riskReward.plannedRr ?? centralEval.signal.rrRatio },
     targetDirection: finalAction,
     cfg,
   });
@@ -640,7 +776,7 @@ export async function evaluateCentralSignalOnce(params: {
     tp1,
     tp2,
     tp3,
-    rrRatio: centralEval.signal.rrRatio,
+    rrRatio: riskReward.plannedRr,
     timeframe: config.defaultTimeframe || 'M5 / M15 / H1',
     rationale: centralEval.signal.reason,
     invalidationLevel: stopLoss,
@@ -676,7 +812,10 @@ export async function evaluateCentralSignalOnce(params: {
     tp1,
     tp2,
     tp3,
-    rrRatio: centralEval.signal.rrRatio,
+    rrRatio: riskReward.plannedRr,
+    riskReward,
+    entryFilledPrice: null,
+    exitPrice: null,
     timeframe: activeMode === 'EASY' || activeMode === 'BALANCED' ? 'M5' : (config.defaultTimeframe || 'M5 / M15 / H1'),
     generatedAt: nowIso,
     lusakaDate: clk.dateLusaka,
@@ -694,7 +833,7 @@ export async function evaluateCentralSignalOnce(params: {
         timestamp: nowIso,
         lusakaTime: clk.timeLusaka,
         price: entryPrice,
-        note: `Central ${finalAction} signal generated in ${activeMode} mode${aiDecision.source === 'GEMINI_AI' ? ' + Gemini AI' : ''}.`,
+        note: `Central ${finalAction} signal generated in ${activeMode} mode${aiDecision.source === 'GEMINI_AI' ? ' + Gemini AI' : ''}. Risk ${riskReward.riskPoints?.toFixed(2) ?? '—'} pts · Planned RR TP1 ${formatRrRatio(riskReward.tp1Rr)} / TP2 ${formatRrRatio(riskReward.tp2Rr)} / TP3 ${formatRrRatio(riskReward.tp3Rr)}.`,
       },
     ],
     rationale:
@@ -764,6 +903,52 @@ export async function evaluateCentralSignalOnce(params: {
  * Transparent, non-double-counted performance statistics derived strictly from real central signal records.
  * Each closed signal is counted ONCE using its final/highest confirmed outcome.
  */
+export function getSignalPlannedRr(s: CentralSignalRecord): number | null {
+  if (typeof s.riskReward?.plannedRr === 'number' && Number.isFinite(s.riskReward.plannedRr) && s.riskReward.plannedRr > 0) {
+    return s.riskReward.plannedRr;
+  }
+  const calc = calculateSignalRiskReward({
+    direction: s.direction,
+    entryPrice: s.entryPrice,
+    stopLoss: s.stopLoss,
+    tp1: s.tp1,
+    tp2: s.tp2,
+    tp3: s.tp3,
+  });
+  if (calc.plannedRr !== null && calc.plannedRr > 0) return calc.plannedRr;
+  if (typeof s.rrRatio === 'number' && Number.isFinite(s.rrRatio) && s.rrRatio > 0) return s.rrRatio;
+  return null;
+}
+
+export function getSignalAchievedRr(s: CentralSignalRecord): { achieved: number | null; realized: number | null } {
+  if (typeof s.riskReward?.achievedRr === 'number' && Number.isFinite(s.riskReward.achievedRr)) {
+    return {
+      achieved: s.riskReward.achievedRr,
+      realized:
+        typeof s.riskReward.realizedRr === 'number' && Number.isFinite(s.riskReward.realizedRr)
+          ? s.riskReward.realizedRr
+          : s.riskReward.achievedRr,
+    };
+  }
+  if (typeof s.achievedR === 'number' && Number.isFinite(s.achievedR)) {
+    return { achieved: s.achievedR, realized: s.achievedR };
+  }
+  if (typeof s.exitPrice === 'number' && Number.isFinite(s.exitPrice)) {
+    const calc = calculateSignalRiskReward({
+      direction: s.direction,
+      entryPrice: s.entryPrice,
+      stopLoss: s.stopLoss,
+      tp1: s.tp1,
+      tp2: s.tp2,
+      tp3: s.tp3,
+      actualEntryPrice: s.entryFilledPrice ?? s.entryPrice,
+      actualExitPrice: s.exitPrice,
+    });
+    return { achieved: calc.achievedRr, realized: calc.realizedRr };
+  }
+  return { achieved: null, realized: null };
+}
+
 export function computeModePerformanceSummary(
   signals: CentralSignalRecord[],
   mode: StrategyMode
@@ -784,6 +969,9 @@ export function computeModePerformanceSummary(
   let tp2Hits = 0;
   let tp3Hits = 0;
   let slHits = 0;
+  const plannedRrs: number[] = [];
+  const achievedRrs: number[] = [];
+  const realizedRrs: number[] = [];
 
   for (const s of rows) {
     if (s.tp1HitAt) tp1Hits += 1;
@@ -791,12 +979,17 @@ export function computeModePerformanceSummary(
     if (s.tp3HitAt) tp3Hits += 1;
     if (s.slHitAt) slHits += 1;
 
+    const pRr = getSignalPlannedRr(s);
+    if (pRr !== null) plannedRrs.push(pRr);
+
+    let isCompleted = false;
     if (s.status === 'CANCELLED' || s.closedOutcome === 'CANCELLED') {
       cancelledSignals += 1;
     } else if (s.status === 'EXPIRED' || s.closedOutcome === 'EXPIRED') {
       expiredSignals += 1;
     } else if (s.closedOutcome === 'BREAKEVEN') {
       breakevenSignals += 1;
+      isCompleted = true;
     } else if (
       s.tp3HitAt ||
       s.closedOutcome === 'WIN_TP3' ||
@@ -806,15 +999,26 @@ export function computeModePerformanceSummary(
       s.closedOutcome === 'WIN_TP1'
     ) {
       winningSignals += 1;
+      isCompleted = true;
     } else if (s.status === 'STOP_LOSS_HIT' || s.closedOutcome === 'LOSS_SL') {
       losingSignals += 1;
+      isCompleted = true;
     } else {
       pendingSignals += 1;
+    }
+
+    if (isCompleted) {
+      const a = getSignalAchievedRr(s);
+      if (a.achieved !== null) achievedRrs.push(a.achieved);
+      if (a.realized !== null) realizedRrs.push(a.realized);
     }
   }
 
   const completedSignals = winningSignals + losingSignals + breakevenSignals;
   const decisive = winningSignals + losingSignals;
+  const avg = (arr: number[]) => (arr.length > 0 ? round2(arr.reduce((a, b) => a + b, 0) / arr.length) : 0);
+  const pctHit = (count: number) => (completedSignals > 0 ? round2((count / completedSignals) * 100) : 0);
+
   return {
     mode,
     totalSignals: rows.length,
@@ -829,6 +1033,12 @@ export function computeModePerformanceSummary(
     tp2Hits,
     tp3Hits,
     slHits,
+    tp1HitPct: pctHit(tp1Hits),
+    tp2HitPct: pctHit(tp2Hits),
+    tp3HitPct: pctHit(tp3Hits),
+    averagePlannedRr: avg(plannedRrs),
+    averageAchievedRr: avg(achievedRrs),
+    averageRealizedRr: avg(realizedRrs),
     winRatePct: completedSignals > 0 ? round2((winningSignals / completedSignals) * 100) : 0,
     decisiveWinRatePct: decisive > 0 ? round2((winningSignals / decisive) * 100) : 0,
   };
@@ -853,7 +1063,9 @@ export function computeCentralPerformanceStats(
   let highestTp1OnlyWins = 0;
   let highestTp2OnlyWins = 0;
   let highestTp3Wins = 0;
-  const rrValues: number[] = [];
+  const plannedRrValues: number[] = [];
+  const achievedRrValues: number[] = [];
+  const realizedRrValues: number[] = [];
 
   const instrumentMap = new Map<string, CentralSignalRecord[]>();
   const timeframeMap = new Map<string, CentralSignalRecord[]>();
@@ -863,29 +1075,40 @@ export function computeCentralPerformanceStats(
     if (s.tp2HitAt) tp2Hits += 1;
     if (s.tp3HitAt) tp3Hits += 1;
     if (s.slHitAt) slHits += 1;
-    if (typeof s.rrRatio === 'number' && Number.isFinite(s.rrRatio) && s.rrRatio > 0) {
-      rrValues.push(s.rrRatio);
-    }
+    const pRr = getSignalPlannedRr(s);
+    if (pRr !== null) plannedRrValues.push(pRr);
 
+    let isCompleted = false;
     if (s.status === 'CANCELLED' || s.closedOutcome === 'CANCELLED') {
       cancelledSignals += 1;
     } else if (s.status === 'EXPIRED' || s.closedOutcome === 'EXPIRED') {
       expiredSignals += 1;
     } else if (s.closedOutcome === 'BREAKEVEN') {
       breakevenSignals += 1;
+      isCompleted = true;
     } else if (s.tp3HitAt || s.closedOutcome === 'WIN_TP3') {
       winningSignals += 1;
       highestTp3Wins += 1;
+      isCompleted = true;
     } else if (s.tp2HitAt || s.closedOutcome === 'WIN_TP2') {
       winningSignals += 1;
       highestTp2OnlyWins += 1;
+      isCompleted = true;
     } else if (s.tp1HitAt || s.closedOutcome === 'WIN_TP1') {
       winningSignals += 1;
       highestTp1OnlyWins += 1;
+      isCompleted = true;
     } else if (s.status === 'STOP_LOSS_HIT' || s.closedOutcome === 'LOSS_SL') {
       losingSignals += 1;
+      isCompleted = true;
     } else {
       activeOrPendingSignals += 1;
+    }
+
+    if (isCompleted) {
+      const a = getSignalAchievedRr(s);
+      if (a.achieved !== null) achievedRrValues.push(a.achieved);
+      if (a.realized !== null) realizedRrValues.push(a.realized);
     }
 
     const instKey = s.instrument || 'XAUUSD';
@@ -904,7 +1127,8 @@ export function computeCentralPerformanceStats(
       let active = 0;
       const rrs: number[] = [];
       for (const r of rows) {
-        if (typeof r.rrRatio === 'number' && Number.isFinite(r.rrRatio)) rrs.push(r.rrRatio);
+        const p = getSignalPlannedRr(r);
+        if (p !== null) rrs.push(p);
         if (r.status === 'CANCELLED' || r.closedOutcome === 'CANCELLED') cancelled += 1;
         else if (r.status === 'EXPIRED' || r.closedOutcome === 'EXPIRED') expired += 1;
         else if (r.closedOutcome === 'BREAKEVEN') breakevens += 1;
@@ -928,6 +1152,10 @@ export function computeCentralPerformanceStats(
 
   const completedSignals = winningSignals + losingSignals + breakevenSignals;
   const decisiveTotal = winningSignals + losingSignals;
+  const avg = (arr: number[]) => (arr.length > 0 ? round2(arr.reduce((a, b) => a + b, 0) / arr.length) : 0);
+  const pctHit = (count: number) => (completedSignals > 0 ? round2((count / completedSignals) * 100) : 0);
+  const avgPlanned = avg(plannedRrValues);
+
   return {
     totalPublishedSignals: published.length,
     actionableSignals: actionable.length,
@@ -942,12 +1170,18 @@ export function computeCentralPerformanceStats(
     tp2Hits,
     tp3Hits,
     slHits,
+    tp1HitPct: pctHit(tp1Hits),
+    tp2HitPct: pctHit(tp2Hits),
+    tp3HitPct: pctHit(tp3Hits),
     highestTp1OnlyWins,
     highestTp2OnlyWins,
     highestTp3Wins,
     winRatePct: completedSignals > 0 ? round2((winningSignals / completedSignals) * 100) : 0,
     decisiveWinRatePct: decisiveTotal > 0 ? round2((winningSignals / decisiveTotal) * 100) : 0,
-    averageRr: rrValues.length > 0 ? round2(rrValues.reduce((a, b) => a + b, 0) / rrValues.length) : 0,
+    averageRr: avgPlanned,
+    averagePlannedRr: avgPlanned,
+    averageAchievedRr: avg(achievedRrValues),
+    averageRealizedRr: avg(realizedRrValues),
     byInstrument: toBuckets(instrumentMap),
     byTimeframe: toBuckets(timeframeMap),
     byMode: {
@@ -956,7 +1190,7 @@ export function computeCentralPerformanceStats(
       EASY: computeModePerformanceSummary(signals, 'EASY'),
     },
     methodologyNote:
-      'Win rate = Winning completed signals ÷ Total completed signals (Wins + Losses + Breakeven) × 100. Decisive win rate excludes breakeven. Pending, expired, and cancelled signals are excluded from completed wins/losses. Each signal is counted once using its highest confirmed target reached.',
+      'Win rate = Winning completed signals ÷ Total completed signals (Wins + Losses + Breakeven) × 100. Decisive win rate excludes breakeven. Pending, expired, and cancelled signals are excluded from completed wins/losses. Planned and achieved RR are calculated strictly from verified price distances (never monetary account returns).',
   };
 }
 

@@ -103,6 +103,7 @@ import {
   getAuthenticatedUser,
   getActiveStrategyMode,
   getCentralStoreSlice,
+  getMinRrConfig,
   getPerformanceReportsStore,
   getSignalDeliveryLogsStore,
   getStore,
@@ -123,6 +124,7 @@ import {
   saveStoreNow,
   scheduleStoreSave,
   setActiveStrategyMode,
+  setMinRrConfig,
   toAdminUserRow,
   toMasterConfigSyncBundle,
   toPublicUser,
@@ -6421,6 +6423,7 @@ async function startServer() {
         enabled: slice.centralSignalConfig.enabled,
         autoPublish: slice.centralSignalConfig.autoPublish,
         activeMode: getActiveStrategyMode(),
+        minRrConfig: getMinRrConfig(),
         instruments: slice.centralSignalConfig.instruments,
         defaultTimeframe: slice.centralSignalConfig.defaultTimeframe,
         signalExpiryMinutes: slice.centralSignalConfig.signalExpiryMinutes,
@@ -6562,6 +6565,87 @@ async function startServer() {
     });
   });
 
+  app.get('/api/admin/rr-config', (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    res.json({ ok: true, minRrConfig: getMinRrConfig() });
+  });
+
+  app.post('/api/admin/rr-config', (req: Request, res: Response) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({ ok: false, error: 'Admin login required' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      minTp1Rr?: number;
+      minTp2Rr?: number;
+      minTp3Rr?: number;
+      enforceMinimumRr?: boolean;
+      transactionCostPoints?: number | null;
+    };
+    const curr = getMinRrConfig();
+    const parsePositive = (val: unknown, fallback: number, label: string): number | string => {
+      if (val === undefined) return fallback;
+      const n = Number(val);
+      if (!Number.isFinite(n) || n <= 0 || n > 20) {
+        return `${label} must be a number between 0.25 and 20.`;
+      }
+      return n;
+    };
+    const r1 = parsePositive(body.minTp1Rr, curr.minTp1Rr, 'Min TP1 RR');
+    if (typeof r1 === 'string') {
+      res.status(400).json({ ok: false, error: r1 });
+      return;
+    }
+    const r2 = parsePositive(body.minTp2Rr, curr.minTp2Rr, 'Min TP2 RR');
+    if (typeof r2 === 'string') {
+      res.status(400).json({ ok: false, error: r2 });
+      return;
+    }
+    const r3 = parsePositive(body.minTp3Rr, curr.minTp3Rr, 'Min TP3 RR');
+    if (typeof r3 === 'string') {
+      res.status(400).json({ ok: false, error: r3 });
+      return;
+    }
+    if (r1 > r2 || r2 > r3) {
+      res.status(400).json({
+        ok: false,
+        error: 'Minimum RR ratios must be in ascending order (TP1 ≤ TP2 ≤ TP3).',
+      });
+      return;
+    }
+    let txCost: number | null | undefined = undefined;
+    if (body.transactionCostPoints === null) {
+      txCost = null;
+    } else if (body.transactionCostPoints !== undefined) {
+      const c = Number(body.transactionCostPoints);
+      if (!Number.isFinite(c) || c < 0 || c > 50) {
+        res.status(400).json({
+          ok: false,
+          error: 'Transaction cost points must be a non-negative number (0–50) or blank.',
+        });
+        return;
+      }
+      txCost = c;
+    }
+    const authedUser = getAuthenticatedUser(req);
+    const updatedBy = authedUser?.fullName || authedUser?.firebaseEmail || 'Admin';
+    const next = setMinRrConfig(
+      {
+        minTp1Rr: r1,
+        minTp2Rr: r2,
+        minTp3Rr: r3,
+        enforceMinimumRr: typeof body.enforceMinimumRr === 'boolean' ? body.enforceMinimumRr : undefined,
+        transactionCostPoints: txCost,
+      },
+      updatedBy
+    );
+    broadcastSse('status');
+    res.json({ ok: true, minRrConfig: next });
+  });
+
   app.get('/api/admin/reports', (req: Request, res: Response) => {
     if (!isAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
@@ -6630,6 +6714,9 @@ async function startServer() {
         body.activeMode === 'STRICT' || body.activeMode === 'BALANCED' || body.activeMode === 'EASY'
           ? body.activeMode
           : curr.activeMode || 'BALANCED',
+      minRrConfig: body.minRrConfig
+        ? setMinRrConfig(body.minRrConfig, 'Admin')
+        : getMinRrConfig(),
       instruments: nextInstruments.length > 0 ? nextInstruments : ['XAUUSD'],
       defaultTimeframe:
         typeof body.defaultTimeframe === 'string' && body.defaultTimeframe.trim()

@@ -402,7 +402,7 @@ describe('Multi-Timeframe Analysis Optimization', () => {
     assert.ok(msg.includes('MODE: STRICT'));
     assert.ok(msg.includes('TIMEFRAME: M5 / M15 / H1'));
     assert.ok(msg.includes('TP3: 2685.00'));
-    assert.ok(msg.includes('STATUS: ACTIVE'));
+    assert.ok(msg.includes('STATUS: 🟢 ACTIVE'));
     assert.ok(!msg.includes('<test>'));
     assert.ok(!msg.includes('<b>'));
   });

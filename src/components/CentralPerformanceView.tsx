@@ -69,6 +69,12 @@ export function CentralPerformanceView({
   const slHits = periodReport?.slHits ?? performance.slHits;
   const winRatePct = periodReport?.winRatePct ?? performance.winRatePct;
   const decisiveWinRatePct = periodReport?.decisiveWinRatePct ?? performance.decisiveWinRatePct ?? winRatePct;
+  const avgPlannedRr = periodReport?.averagePlannedRr ?? performance.averagePlannedRr ?? performance.averageRr;
+  const avgAchievedRr = periodReport?.averageAchievedRr ?? performance.averageAchievedRr ?? 0;
+  const avgRealizedRr = periodReport?.averageRealizedRr ?? performance.averageRealizedRr ?? avgAchievedRr;
+  const tp1HitPct = periodReport?.tp1HitPct ?? performance.tp1HitPct ?? (completedCount > 0 ? (tp1Hits / completedCount) * 100 : 0);
+  const tp2HitPct = periodReport?.tp2HitPct ?? performance.tp2HitPct ?? (completedCount > 0 ? (tp2Hits / completedCount) * 100 : 0);
+  const tp3HitPct = periodReport?.tp3HitPct ?? performance.tp3HitPct ?? (completedCount > 0 ? (tp3Hits / completedCount) * 100 : 0);
   const byMode = periodReport?.byMode ?? performance.byMode;
 
   const tabs: Array<{ id: PerfTab; label: string }> = [
@@ -155,8 +161,8 @@ export function CentralPerformanceView({
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-slate-300">
                           <div>Completed: <strong className="text-white">{r.completedSignals}</strong></div>
                           <div>Wins / Losses / BE: <strong className="text-white">{r.winningSignals}/{r.losingSignals}/{r.breakevenSignals}</strong></div>
-                          <div>TP1 / TP2 / TP3: <strong className="text-emerald-300">{r.tp1Hits}/{r.tp2Hits}/{r.tp3Hits}</strong></div>
-                          <div>SL Hits: <strong className="text-rose-300">{r.slHits}</strong></div>
+                          <div>TP1 / TP2 / TP3: <strong className="text-emerald-300">{r.tp1Hits} ({(r.tp1HitPct ?? 0).toFixed(0)}%) / {r.tp2Hits} ({(r.tp2HitPct ?? 0).toFixed(0)}%) / {r.tp3Hits} ({(r.tp3HitPct ?? 0).toFixed(0)}%)</strong></div>
+                          <div>Planned / Realized RR: <strong className="text-[#E5B85C]">{(r.averagePlannedRr ?? 0) > 0 ? `1:${(r.averagePlannedRr ?? 0).toFixed(2)}` : '—'} / {r.completedSignals > 0 ? `${(r.averageRealizedRr ?? r.averageAchievedRr ?? 0) >= 0 ? '+' : ''}${(r.averageRealizedRr ?? r.averageAchievedRr ?? 0).toFixed(2)}R` : '—'}</strong></div>
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                           {(['STRICT', 'BALANCED', 'EASY'] as StrategyMode[]).map((m) => (
@@ -235,8 +241,8 @@ export function CentralPerformanceView({
 
             <div className="bg-[#0E131D] border border-white/10 rounded-lg p-4">
               <div className="text-[11px] uppercase tracking-wider text-slate-400">TP / SL Hits</div>
-              <div className="mt-1.5 text-base font-mono font-semibold tabular-nums text-emerald-300">
-                TP1:{tp1Hits} · TP2:{tp2Hits} · TP3:{tp3Hits}
+              <div className="mt-1.5 text-sm font-mono font-semibold tabular-nums text-emerald-300">
+                TP1: {tp1Hits} ({pct(tp1HitPct, completedCount)}) · TP2: {tp2Hits} ({pct(tp2HitPct, completedCount)}) · TP3: {tp3Hits} ({pct(tp3HitPct, completedCount)})
               </div>
               <div className="text-xs text-rose-400 mt-1 font-mono tabular-nums">
                 SL Hits: {slHits}
@@ -244,12 +250,15 @@ export function CentralPerformanceView({
             </div>
 
             <div className="bg-[#0E131D] border border-white/10 rounded-lg p-4">
-              <div className="text-[11px] uppercase tracking-wider text-slate-400">Pending / Closed Unentered</div>
-              <div className="mt-1.5 text-2xl font-mono font-semibold tabular-nums text-amber-300">
-                {pendingCount}
+              <div className="text-[11px] uppercase tracking-wider text-slate-400">Avg Planned / Realized RR</div>
+              <div className="mt-1.5 text-lg font-mono font-semibold tabular-nums text-white">
+                {avgPlannedRr > 0 ? `1:${avgPlannedRr.toFixed(2)}` : '—'} /{' '}
+                <span className={avgRealizedRr > 0 ? 'text-emerald-400' : avgRealizedRr < 0 ? 'text-rose-400' : 'text-slate-300'}>
+                  {completedCount > 0 ? `${avgRealizedRr >= 0 ? '+' : ''}${avgRealizedRr.toFixed(2)}R` : '—'}
+                </span>
               </div>
               <div className="text-xs text-slate-400 mt-1 font-mono tabular-nums">
-                {expCount} exp · {cancCount} canc
+                Achieved: {completedCount > 0 ? `${avgAchievedRr >= 0 ? '+' : ''}${avgAchievedRr.toFixed(2)}R` : '—'} · {pendingCount} pend · {expCount} exp · {cancCount} canc
               </div>
             </div>
           </div>
@@ -285,7 +294,10 @@ export function CentralPerformanceView({
                         {m.winningSignals}W · {m.losingSignals}L · {m.breakevenSignals}BE · {m.pendingSignals} Pending
                       </div>
                       <div className="text-emerald-400/90">
-                        TP1: {m.tp1Hits} · TP2: {m.tp2Hits} · TP3: {m.tp3Hits}
+                        TP1: {m.tp1Hits} ({pct(m.tp1HitPct ?? 0, m.completedSignals)}) · TP2: {m.tp2Hits} ({pct(m.tp2HitPct ?? 0, m.completedSignals)}) · TP3: {m.tp3Hits} ({pct(m.tp3HitPct ?? 0, m.completedSignals)})
+                      </div>
+                      <div className="text-slate-300">
+                        Avg RR: {(m.averagePlannedRr ?? 0) > 0 ? `1:${(m.averagePlannedRr ?? 0).toFixed(2)}` : '—'} planned · {m.completedSignals > 0 ? `${(m.averageRealizedRr ?? m.averageAchievedRr ?? 0) >= 0 ? '+' : ''}${(m.averageRealizedRr ?? m.averageAchievedRr ?? 0).toFixed(2)}R` : '—'} realized
                       </div>
                       <div className="text-rose-400/90">SL Hits: {m.slHits}</div>
                     </div>

@@ -5,7 +5,11 @@ import type {
   StrategyMode,
 } from '../src/types/connectivity.ts';
 import { getLusakaClock, round2 } from '../src/utils/strategyEngine.ts';
-import { computeModePerformanceSummary } from './centralSignalEngine.ts';
+import {
+  computeModePerformanceSummary,
+  getSignalAchievedRr,
+  getSignalPlannedRr,
+} from './centralSignalEngine.ts';
 import { publishTelegramTextMessage } from './telegramChannelPublisher.ts';
 
 /**
@@ -131,6 +135,35 @@ export function buildScheduledReport(params: {
   const winRatePct = completedSignals > 0 ? round2((winningSignals / completedSignals) * 100) : 0;
   const decisiveWinRatePct = decisive > 0 ? round2((winningSignals / decisive) * 100) : 0;
 
+  const plannedRrs: number[] = [];
+  const achievedRrs: number[] = [];
+  const realizedRrs: number[] = [];
+  for (const s of matching) {
+    const pRr = getSignalPlannedRr(s);
+    if (pRr !== null) plannedRrs.push(pRr);
+    const closed =
+      s.closedOutcome === 'BREAKEVEN' ||
+      s.closedOutcome === 'LOSS_SL' ||
+      s.closedOutcome === 'WIN_TP1' ||
+      s.closedOutcome === 'WIN_TP2' ||
+      s.closedOutcome === 'WIN_TP3' ||
+      s.status === 'STOP_LOSS_HIT' ||
+      Boolean(s.tp1HitAt || s.tp2HitAt || s.tp3HitAt);
+    if (closed) {
+      const a = getSignalAchievedRr(s);
+      if (a.achieved !== null) achievedRrs.push(a.achieved);
+      if (a.realized !== null) realizedRrs.push(a.realized);
+    }
+  }
+  const avg = (arr: number[]) => (arr.length > 0 ? round2(arr.reduce((x, y) => x + y, 0) / arr.length) : 0);
+  const pctHit = (count: number) => (completedSignals > 0 ? round2((count / completedSignals) * 100) : 0);
+  const averagePlannedRr = avg(plannedRrs);
+  const averageAchievedRr = avg(achievedRrs);
+  const averageRealizedRr = avg(realizedRrs);
+  const tp1HitPct = pctHit(tp1Hits);
+  const tp2HitPct = pctHit(tp2Hits);
+  const tp3HitPct = pctHit(tp3Hits);
+
   let previousMonthComparison: ScheduledPerformanceReport['previousMonthComparison'] = null;
   if (params.period === 'MONTHLY' && params.previousMonthRange) {
     const prevRows = params.signals.filter((s) => {
@@ -174,6 +207,12 @@ export function buildScheduledReport(params: {
     tp2Hits,
     tp3Hits,
     slHits,
+    tp1HitPct,
+    tp2HitPct,
+    tp3HitPct,
+    averagePlannedRr,
+    averageAchievedRr,
+    averageRealizedRr,
     winRatePct,
     decisiveWinRatePct,
     byMode: {
@@ -236,13 +275,17 @@ export function formatTelegramPerformanceReport(report: ScheduledPerformanceRepo
 
   lines.push(
     '',
-    `TP1 HITS: ${report.tp1Hits}`,
+    `TP1 HITS: ${report.tp1Hits} (${(report.tp1HitPct ?? 0).toFixed(1)}%)`,
     '',
-    `TP2 HITS: ${report.tp2Hits}`,
+    `TP2 HITS: ${report.tp2Hits} (${(report.tp2HitPct ?? 0).toFixed(1)}%)`,
     '',
-    `TP3 HITS: ${report.tp3Hits}`,
+    `TP3 HITS: ${report.tp3Hits} (${(report.tp3HitPct ?? 0).toFixed(1)}%)`,
     '',
     `SL HITS: ${report.slHits}`,
+    '',
+    `AVG PLANNED RR: ${(report.averagePlannedRr ?? 0) > 0 ? `1:${(report.averagePlannedRr ?? 0).toFixed(2)}` : '—'}`,
+    `AVG ACHIEVED RR: ${report.completedSignals > 0 ? `${(report.averageAchievedRr ?? 0) >= 0 ? '+' : ''}${(report.averageAchievedRr ?? 0).toFixed(2)}R` : '—'}`,
+    `AVG REALIZED RR: ${report.completedSignals > 0 ? `${(report.averageRealizedRr ?? 0) >= 0 ? '+' : ''}${(report.averageRealizedRr ?? 0).toFixed(2)}R` : '—'}`,
     '',
     `PENDING SIGNALS: ${report.pendingSignals}`,
     '',

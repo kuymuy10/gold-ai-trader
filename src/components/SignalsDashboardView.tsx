@@ -24,6 +24,14 @@ import type {
   StrategyMode,
 } from '../types/connectivity';
 import { formatDualTimestamp } from '../utils/timeFormat';
+import {
+  calculateSignalRiskReward,
+  formatAchievedRr,
+  formatRrRatio,
+  getRrBadgeClasses,
+  getRrColorEmoji,
+  getRrTextClass,
+} from '../utils/riskReward';
 
 interface SignalsDashboardViewProps {
   mode: 'dashboard' | 'signals';
@@ -298,12 +306,98 @@ function SignalCard({
           </div>
         )}
 
+        {/* Automatic Risk-to-Reward Breakdown */}
+        {signal.direction !== 'WAIT' && (() => {
+          const rr = calculateSignalRiskReward({
+            direction: signal.direction,
+            entryPrice: signal.entryPrice,
+            stopLoss: signal.stopLoss,
+            tp1: signal.tp1,
+            tp2: signal.tp2,
+            tp3: signal.tp3,
+            actualEntryPrice: signal.entryFilledPrice ?? signal.entryPrice,
+            actualExitPrice: signal.exitPrice ?? null,
+            transactionCostPoints: signal.riskReward?.transactionCostPoints ?? null,
+          });
+          const achRr = signal.riskReward?.achievedRr ?? rr.achievedRr ?? signal.achievedR;
+          return (
+            <div className="pt-4 border-t border-white/8 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                  Risk-to-Reward Breakdown (Price Distance)
+                </span>
+                <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] font-mono font-semibold ${getRrBadgeClasses(rr.plannedRr)}`}>
+                  <span>{getRrColorEmoji(rr.plannedRr)}</span>
+                  Planned {formatRrRatio(rr.plannedRr)}
+                  {typeof achRr === 'number' && Number.isFinite(achRr) ? ` · Achieved ${formatAchievedRr(achRr)}` : ' · Achieved Pending'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs font-mono tabular-nums">
+                <div className="rounded bg-[#0B0F17] border border-white/8 p-2.5">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">Risk Distance</div>
+                  <div className="mt-1 font-semibold text-white">
+                    {rr.riskPoints !== null && rr.riskPoints > 0 ? `${rr.riskPoints.toFixed(2)} pts` : '—'}
+                  </div>
+                </div>
+                <div className="rounded bg-[#0B0F17] border border-white/8 p-2.5">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">TP1 Reward &amp; RR</div>
+                  <div className={`mt-1 font-semibold ${getRrTextClass(rr.tp1Rr)}`}>
+                    {getRrColorEmoji(rr.tp1Rr)} {formatRrRatio(rr.tp1Rr)}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">
+                    {rr.tp1RewardPoints !== null ? `${rr.tp1RewardPoints.toFixed(2)} pts` : '—'}
+                  </div>
+                </div>
+                <div className="rounded bg-[#0B0F17] border border-white/8 p-2.5">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">TP2 Reward &amp; RR</div>
+                  <div className={`mt-1 font-semibold ${getRrTextClass(rr.tp2Rr)}`}>
+                    {getRrColorEmoji(rr.tp2Rr)} {formatRrRatio(rr.tp2Rr)}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">
+                    {rr.tp2RewardPoints !== null ? `${rr.tp2RewardPoints.toFixed(2)} pts` : '—'}
+                  </div>
+                </div>
+                <div className="rounded bg-[#0B0F17] border border-white/8 p-2.5">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">TP3 Reward &amp; RR</div>
+                  <div className={`mt-1 font-semibold ${getRrTextClass(rr.tp3Rr)}`}>
+                    {getRrColorEmoji(rr.tp3Rr)} {formatRrRatio(rr.tp3Rr)}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">
+                    {rr.tp3RewardPoints !== null ? `${rr.tp3RewardPoints.toFixed(2)} pts` : '—'}
+                  </div>
+                </div>
+                <div className="rounded bg-[#0B0F17] border border-white/8 p-2.5 col-span-2 sm:col-span-1">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">Planned vs Achieved</div>
+                  <div className="mt-1 font-semibold text-white">
+                    {formatRrRatio(rr.plannedRr)} /{' '}
+                    <span className={typeof achRr === 'number' && achRr > 0 ? 'text-emerald-400' : typeof achRr === 'number' && achRr < 0 ? 'text-rose-400' : 'text-slate-400'}>
+                      {formatAchievedRr(achRr)}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">
+                    {rr.realizedRr !== null && rr.transactionCostPoints
+                      ? `Net ${formatAchievedRr(rr.realizedRr)} (cost ${rr.transactionCostPoints}p)`
+                      : 'Price-distance RR only'}
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] text-slate-400">
+                <span>🟢 ≥ 1:3</span>
+                <span>🔵 1:2 to &lt; 1:3</span>
+                <span>🟡 1:1 to &lt; 1:2</span>
+                <span>🔴 &lt; 1:1</span>
+                <span className="text-slate-500">· Price-distance ratio, not monetary profit.</span>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Key metrics inline bar */}
         <div className="pt-4 border-t border-white/8 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-300 font-mono tabular-nums">
           <span>
             R:R Ratio:{' '}
             <strong className="text-white">
-              {typeof signal.rrRatio === 'number' ? `1:${signal.rrRatio.toFixed(2)}` : '—'}
+              {typeof signal.rrRatio === 'number' && Number.isFinite(signal.rrRatio) ? `1:${signal.rrRatio.toFixed(2)}` : '—'}
             </strong>
           </span>
           <span>

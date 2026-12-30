@@ -5,6 +5,11 @@ import type {
 } from '../src/types/connectivity.ts';
 import { formatLusakaTimestamp, formatUtcTimestamp } from '../src/utils/timeFormat.ts';
 import {
+  calculateSignalRiskReward,
+  formatAchievedRr,
+  formatRrRatio,
+} from '../src/utils/riskReward.ts';
+import {
   decryptSecret,
   encryptSecret,
   getTelegramChannelStore,
@@ -151,37 +156,55 @@ export function formatTelegramSignalMessage(
   const safeDir = escapeTelegramHtml(signal.direction);
   const safeMode = escapeTelegramHtml(signal.strategyMode || 'BALANCED');
   const safeTf = escapeTelegramHtml(signal.timeframe || 'M5');
+  const dirEmoji = signal.direction === 'BUY' ? '🟢' : signal.direction === 'SELL' ? '🔴' : '🟡';
+
+  const rr = calculateSignalRiskReward({
+    direction: signal.direction,
+    entryPrice: signal.entryPrice,
+    stopLoss: signal.stopLoss,
+    tp1: signal.tp1,
+    tp2: signal.tp2,
+    tp3: signal.tp3,
+    actualEntryPrice: signal.entryFilledPrice ?? signal.entryPrice,
+    actualExitPrice: signal.exitPrice ?? null,
+    transactionCostPoints: signal.riskReward?.transactionCostPoints ?? null,
+  });
+
+  const tpLine = (label: string, price: number | null | undefined, ratio: number | null) =>
+    `🎯 ${label}: ${fmtLevel(price)}${ratio !== null ? ` | RR ${formatRrRatio(ratio)}` : ''}`;
+
+  const riskLine =
+    rr.riskPoints !== null && rr.riskPoints > 0
+      ? `⚖️ RISK: ${rr.riskPoints.toFixed(2)} points`
+      : '⚖️ RISK: —';
 
   if (eventKey === 'CREATED') {
     const lines = [
       'GOLD AI TRADER',
       '',
+      `${dirEmoji} ${safeDir} ${safeInst}`,
+      '',
+      `📍 ENTRY: ${fmtLevel(signal.entryPrice)}`,
+      `🛑 SL: ${fmtLevel(signal.stopLoss)}`,
+      '',
+      tpLine('TP1', signal.tp1, rr.tp1Rr),
+      tpLine('TP2', signal.tp2, rr.tp2Rr),
+      tpLine('TP3', signal.tp3, rr.tp3Rr),
+      '',
+      riskLine,
+      '',
       `MODE: ${safeMode}`,
-      '',
-      `${safeDir} ${safeInst}`,
-      '',
-      `ENTRY: ${fmtLevel(signal.entryPrice)}`,
-      '',
-      `SL: ${fmtLevel(signal.stopLoss)}`,
-      '',
-      `TP1: ${fmtLevel(signal.tp1)}`,
-      '',
-      `TP2: ${fmtLevel(signal.tp2)}`,
-      '',
-      `TP3: ${fmtLevel(signal.tp3)}`,
-      '',
       `TIMEFRAME: ${safeTf}`,
-      '',
       `SIGNAL ID: ${safeId}`,
       '',
-      'STATUS: ACTIVE',
+      'STATUS: 🟢 ACTIVE',
     ];
     return lines.join('\n');
   }
 
   const eventLabelMap: Record<SignalDeliveryEventKey, { title: string; status: string }> = {
-    CREATED: { title: 'NEW SIGNAL', status: 'ACTIVE' },
-    ENTRY_REACHED: { title: 'ENTRY REACHED', status: 'ACTIVE' },
+    CREATED: { title: 'NEW SIGNAL', status: '🟢 ACTIVE' },
+    ENTRY_REACHED: { title: 'ENTRY REACHED', status: '🟢 ACTIVE' },
     TP1_HIT: { title: 'TP1 HIT', status: 'TP1 HIT – MONITORING REMAINING TARGETS.' },
     TP2_HIT: { title: 'TP2 HIT', status: 'TP2 HIT – MONITORING REMAINING TARGETS.' },
     TP3_HIT: { title: 'TP3 HIT', status: 'COMPLETED.' },
@@ -202,12 +225,13 @@ export function formatTelegramSignalMessage(
   };
 
   const info = eventLabelMap[eventKey];
+  const achievedVal = signal.riskReward?.achievedRr ?? signal.achievedR;
   const lines = [
     'GOLD AI TRADER',
     '',
     `MODE: ${safeMode}`,
     '',
-    `${safeDir} ${safeInst}`,
+    `${dirEmoji} ${safeDir} ${safeInst}`,
     '',
     info.title,
     '',
@@ -215,14 +239,23 @@ export function formatTelegramSignalMessage(
     '',
     `STATUS: ${info.status}`,
   ];
+  if (
+    eventKey !== 'ENTRY_REACHED' &&
+    eventKey !== 'CORRECTED' &&
+    typeof achievedVal === 'number' &&
+    Number.isFinite(achievedVal)
+  ) {
+    lines.push(`ACHIEVED RR: ${formatAchievedRr(achievedVal)}`);
+  }
   if (eventKey === 'CORRECTED') {
     lines.push(
       '',
-      `ENTRY: ${fmtLevel(signal.entryPrice)}`,
-      `SL: ${fmtLevel(signal.stopLoss)}`,
-      `TP1: ${fmtLevel(signal.tp1)}`,
-      `TP2: ${fmtLevel(signal.tp2)}`,
-      `TP3: ${fmtLevel(signal.tp3)}`
+      `📍 ENTRY: ${fmtLevel(signal.entryPrice)}`,
+      `🛑 SL: ${fmtLevel(signal.stopLoss)}`,
+      tpLine('TP1', signal.tp1, rr.tp1Rr),
+      tpLine('TP2', signal.tp2, rr.tp2Rr),
+      tpLine('TP3', signal.tp3, rr.tp3Rr),
+      riskLine
     );
   }
   return lines.join('\n');
