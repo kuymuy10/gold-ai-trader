@@ -146,6 +146,7 @@ import {
   isAnyAdminAuthenticated,
   registerSubscriptionRoutes,
 } from './server/subscriptionRoutes.ts';
+import { initializeSubDatabase } from './src/db/index.ts';
 import {
   fetchFirestoreCollectionWithUserToken,
   fetchFirestoreDocWithUserToken,
@@ -4240,6 +4241,15 @@ async function startServer() {
   app.use(express.json({ limit: '8mb' }));
   app.use(attachSubscriptionSession);
   registerSubscriptionRoutes(app);
+
+  try {
+    await initializeSubDatabase();
+  } catch (err) {
+    console.error(
+      '[sub-db] Startup database initialization failed:',
+      err instanceof Error ? err.message : String(err)
+    );
+  }
 
   void hydratePublicConfigFromFirestore();
 

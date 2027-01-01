@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { desc, eq, or } from 'drizzle-orm';
-import { db } from './index.ts';
+import { db, ensureSubDatabaseSchema } from './index.ts';
 import {
   subMt5Accounts,
   subSessions,
@@ -140,6 +140,10 @@ function toMt5Summary(row: typeof subMt5Accounts.$inferSelect): SubMt5UserSummar
 
 function wrapDbError(label: string, error: unknown): never {
   if (error instanceof SubDomainError) throw error;
+  if (error instanceof Error && error.message.startsWith('DATABASE_URL')) {
+    console.error(`[sub-db] ${label}: ${error.message}`);
+    throw error;
+  }
   console.error(`[sub-db] ${label}:`, error);
   throw new Error('Database request failed. Please try again later.', { cause: error });
 }
@@ -175,6 +179,7 @@ export async function getSubSessionUser(
 ): Promise<SubUserProfile | null> {
   if (!rawToken || rawToken.length < 16) return null;
   try {
+    await ensureSubDatabaseSchema();
     const tokenHash = hashSessionToken(rawToken);
     const rows = await db
       .select({
@@ -236,6 +241,7 @@ export async function registerSubUser(input: {
   }
 
   try {
+    await ensureSubDatabaseSchema();
     const existingUsers = await db
       .select({ id: subUsers.id, email: subUsers.email, phone: subUsers.phone })
       .from(subUsers)
@@ -332,6 +338,7 @@ export async function loginSubUser(input: {
   }
 
   try {
+    await ensureSubDatabaseSchema();
     const rows = await db
       .select()
       .from(subUsers)
@@ -381,6 +388,7 @@ const DEFAULT_SETTINGS: SubAdminSettings = {
 
 export async function getSubSettings(): Promise<SubAdminSettings> {
   try {
+    await ensureSubDatabaseSchema();
     const rows = await db
       .select()
       .from(subSettings)
@@ -519,6 +527,7 @@ export async function updateSubSettings(
 
 export async function listAllSubUsers(): Promise<SubUserProfile[]> {
   try {
+    await ensureSubDatabaseSchema();
     const rows = await db
       .select()
       .from(subUsers)
@@ -630,6 +639,7 @@ export async function applyAdminSubUserAction(input: {
 
 export async function getUserMt5Summary(userId: number): Promise<SubMt5UserSummary | null> {
   try {
+    await ensureSubDatabaseSchema();
     const rows = await db
       .select()
       .from(subMt5Accounts)
@@ -729,6 +739,7 @@ export async function upsertUserMt5Account(input: {
 
 export async function listAdminMt5Users(): Promise<AdminMt5UserRow[]> {
   try {
+    await ensureSubDatabaseSchema();
     const rows = await db
       .select({
         mt5: subMt5Accounts,
