@@ -34,6 +34,7 @@ import type {
 } from '../types/connectivity';
 import { TopNavBar, type TopNavSection } from './TopNavBar';
 import { AdminCentralSignalsPanel } from './AdminCentralSignalsPanel';
+import { AdminSubscriptionsPanel } from './AdminSubscriptionsPanel';
 import {
   auth,
   ensureAdminDocExists,
@@ -165,12 +166,20 @@ export function AdminDashboard({
       setAuthenticated(true);
       onAdminAuthChange?.(true);
       const res = await fetch('/api/admin/dashboard');
-      if (res.ok) {
-        const json = (await res.json()) as { dashboard?: AdminDashboardData };
-        if (json.dashboard) {
-          setDashboard(json.dashboard);
-          hydrateForms(json.dashboard);
-        }
+      if (res.status === 401) {
+        setAuthenticated(false);
+        onAdminAuthChange?.(false);
+        setAuthError('Admin session expired. Please sign in again.');
+        return;
+      }
+      if (!res.ok) {
+        setNotice('Unable to load admin dashboard data. Please refresh.');
+        return;
+      }
+      const json = (await res.json()) as { dashboard?: AdminDashboardData };
+      if (json.dashboard) {
+        setDashboard(json.dashboard);
+        hydrateForms(json.dashboard);
       }
     } catch {
       setAuthenticated(false);
@@ -1056,6 +1065,8 @@ export function AdminDashboard({
             {notice}
           </div>
         )}
+
+        <AdminSubscriptionsPanel />
 
         <AdminCentralSignalsPanel />
 

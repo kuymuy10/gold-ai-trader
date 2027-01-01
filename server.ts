@@ -112,7 +112,6 @@ import {
   hashPassword,
   hasWrongBrokerSetup,
   incrementTickerAllQuota,
-  isAdminAuthenticated,
   isBrokerSetupComplete,
   isLiveExecutionAllowedByEnv,
   issueAdminSessionCookie,
@@ -140,6 +139,13 @@ import {
   checkAndRunScheduledReports,
   generateAndOptionallySendReport,
 } from './server/performanceReports.ts';
+import {
+  attachSubscriptionSession,
+  clearAdminSubSessionIfPresent,
+  getAttachedSubUser,
+  isAnyAdminAuthenticated,
+  registerSubscriptionRoutes,
+} from './server/subscriptionRoutes.ts';
 import {
   fetchFirestoreCollectionWithUserToken,
   fetchFirestoreDocWithUserToken,
@@ -4232,6 +4238,8 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '8mb' }));
+  app.use(attachSubscriptionSession);
+  registerSubscriptionRoutes(app);
 
   void hydratePublicConfigFromFirestore();
 
@@ -4259,7 +4267,7 @@ async function startServer() {
   app.get('/api/auth/me', async (req: Request, res: Response) => {
     await hydratePublicConfigFromFirestore();
     const meta = getUserSessionMeta(req);
-    const adminAuthed = isAdminAuthenticated(req);
+    const adminAuthed = isAnyAdminAuthenticated(req);
     const s = getStore();
     if (!meta.user) {
       res.json({
@@ -6383,20 +6391,35 @@ async function startServer() {
     return { monitoring, ...evalRes, monChanged: monRes.changed };
   };
 
-  const requireAuthorizedSignalSubscriber = (req: Request, res: Response): StoredUser | null => {
+  const requireAuthorizedSignalSubscriber = (req: Request, res: Response): boolean => {
+    if (isAnyAdminAuthenticated(req)) {
+      return true;
+    }
+    const subUser = getAttachedSubUser(req);
+    if (subUser) {
+      if (subUser.accessAllowed) {
+        return true;
+      }
+      res.status(403).json({
+        ok: false,
+        code: 'SUBSCRIPTION_EXPIRED',
+        error: 'Your subscription has expired or been deactivated. Please renew to continue.',
+      });
+      return false;
+    }
     const user = getAuthenticatedUser(req);
     if (!user) {
       res.status(401).json({ ok: false, error: 'Login required' });
-      return null;
+      return false;
     }
-    if (user.status !== 'ACTIVE' && !isAdminAuthenticated(req)) {
+    if (user.status !== 'ACTIVE') {
       res.status(403).json({
         ok: false,
         error: 'An ACTIVE subscription is required to view central trading signals.',
       });
-      return null;
+      return false;
     }
-    return user;
+    return true;
   };
 
   app.get('/api/signals/central', async (req: Request, res: Response) => {
@@ -6494,7 +6517,7 @@ async function startServer() {
 
   // --- ADMIN CENTRAL SIGNALS CONTROL ROUTES ---
   app.get('/api/admin/signals', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -6518,7 +6541,7 @@ async function startServer() {
   });
 
   app.get('/api/admin/strategy-mode', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -6530,7 +6553,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/strategy-mode', async (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -6566,7 +6589,7 @@ async function startServer() {
   });
 
   app.get('/api/admin/rr-config', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -6574,7 +6597,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/rr-config', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -6647,7 +6670,7 @@ async function startServer() {
   });
 
   app.get('/api/admin/reports', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -6662,7 +6685,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/reports/generate', async (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -6686,7 +6709,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/signals/config', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -6741,7 +6764,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/signals/evaluate-now', async (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -6774,7 +6797,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/signals/:id/publish', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -6809,7 +6832,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/signals/:id/cancel', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -6864,7 +6887,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/signals/:id/correct', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -6925,7 +6948,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/signals/:id/republish-telegram', async (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -6946,7 +6969,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/telegram-channel/retry-failed', async (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -6964,7 +6987,7 @@ async function startServer() {
 
   // --- ADMIN TELEGRAM SIGNALS CHANNEL PUBLISHER ROUTES ---
   app.get('/api/admin/telegram-channel/config', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -6972,7 +6995,7 @@ async function startServer() {
   });
 
   app.put('/api/admin/telegram-channel/config', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -6992,7 +7015,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/telegram-channel/test-connection', async (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -7001,7 +7024,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/telegram-channel/test-message', async (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -7010,7 +7033,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/telegram-channel/test-full', async (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -7035,7 +7058,7 @@ async function startServer() {
   });
 
   app.get('/api/admin/signals/delivery-logs', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -7043,7 +7066,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/signals/broadcast-notification', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin login required' });
       return;
     }
@@ -7071,7 +7094,7 @@ async function startServer() {
 
   // --- ADMIN ONLY ROUTES (/api/admin/*) ---
   app.get('/api/admin/me', (req: Request, res: Response) => {
-    res.json({ authenticated: isAdminAuthenticated(req) });
+    res.json({ authenticated: isAnyAdminAuthenticated(req) });
   });
 
   app.post('/api/admin/login', (req: Request, res: Response) => {
@@ -7110,7 +7133,7 @@ async function startServer() {
       return;
     }
 
-    let authorized = isAdminAuthenticated(req);
+    let authorized = isAnyAdminAuthenticated(req);
     if (!authorized) {
       const idToken =
         typeof body.firebaseIdToken === 'string' ? body.firebaseIdToken.trim() : '';
@@ -7156,13 +7179,14 @@ async function startServer() {
     res.json({ ok: true, dashboard: buildAdminDashboard() });
   });
 
-  app.post('/api/admin/logout', (req: Request, res: Response) => {
+  app.post('/api/admin/logout', async (req: Request, res: Response) => {
+    await clearAdminSubSessionIfPresent(req, res);
     clearAuthCookie(req, res, ADMIN_COOKIE_NAME);
     res.json({ ok: true });
   });
 
   app.get('/api/admin/dashboard', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin authentication required' });
       return;
     }
@@ -7170,7 +7194,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/config', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin authentication required' });
       return;
     }
@@ -7287,7 +7311,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/tickerall/connect', async (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin authentication required' });
       return;
     }
@@ -7334,7 +7358,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/tickerall/disconnect', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin authentication required' });
       return;
     }
@@ -7376,7 +7400,7 @@ async function startServer() {
 
   // Read-only Phase 1 XM Demo verification endpoint (checks session, balance, equity, open positions; places 0 orders)
   app.get('/api/admin/tickerall/demo-verify', async (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin authentication required' });
       return;
     }
@@ -7420,7 +7444,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/users/:id/action', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin authentication required' });
       return;
     }
@@ -7526,7 +7550,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/test-account/create', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin authentication required' });
       return;
     }
@@ -7541,7 +7565,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/users/:id/reset-pin', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin authentication required' });
       return;
     }
@@ -7595,7 +7619,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/firestore-sync', async (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin authentication required' });
       return;
     }
@@ -7679,7 +7703,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/users/:id/impersonate', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin authentication required' });
       return;
     }
@@ -7697,7 +7721,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/exit-impersonate', (req: Request, res: Response) => {
-    if (!isAdminAuthenticated(req)) {
+    if (!isAnyAdminAuthenticated(req)) {
       res.status(401).json({ ok: false, error: 'Admin authentication required' });
       return;
     }

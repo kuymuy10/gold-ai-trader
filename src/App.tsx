@@ -4,6 +4,7 @@ import {
   BarChart3,
   Bell,
   Clock,
+  ExternalLink,
   Globe,
   KeyRound,
   Layers,
@@ -48,6 +49,14 @@ import { CentralSignalHistoryView } from './components/CentralSignalHistoryView'
 import { CentralPerformanceView } from './components/CentralPerformanceView';
 import { NotificationsView } from './components/NotificationsView';
 import { AccountSubscriptionView } from './components/AccountSubscriptionView';
+import { SubscriptionAuthScreen } from './components/SubscriptionAuthScreen';
+import { SubscriptionRenewScreen } from './components/SubscriptionRenewScreen';
+import type {
+  SubMt5UserSummary,
+  SubPaymentSettingsPublic,
+  SubSessionPayload,
+  SubUserProfile,
+} from './types/subscription';
 import { saveM15Candles, loadSavedM15Candles } from './utils/strategyStorage';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 
@@ -108,6 +117,11 @@ export default function App() {
 
   const [authChecked, setAuthChecked] = useState(false);
   const [authUser, setAuthUser] = useState<UserPublicProfile | null>(null);
+  const [subUser, setSubUser] = useState<SubUserProfile | null>(null);
+  const [subTelegramLink, setSubTelegramLink] = useState<string | null>(null);
+  const [subMt5, setSubMt5] = useState<SubMt5UserSummary | null>(null);
+  const [subPaymentSettings, setSubPaymentSettings] = useState<SubPaymentSettingsPublic | null>(null);
+  const [subRefreshing, setSubRefreshing] = useState(false);
   const [publicConfig, setPublicConfig] = useState<PublicBusinessConfig | null>(null);
   const [adminAuthenticated, setAdminAuthenticated] = useState(false);
   const [impersonatingUser, setImpersonatingUser] = useState(false);
@@ -132,6 +146,7 @@ export default function App() {
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const pollInFlightRef = useRef<boolean>(false);
+  const impersonatingRef = useRef<boolean>(false);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(() => auth.currentUser);
   const autoRestoreAttemptedRef = useRef<string | null>(null);
 
@@ -179,9 +194,46 @@ export default function App() {
     [navigateAdmin]
   );
 
+  const applySubPayload = useCallback((payload: SubSessionPayload) => {
+    setSubPaymentSettings(payload.paymentSettings ?? null);
+    if (payload.authenticated && payload.user) {
+      setSubUser(payload.user);
+      setSubTelegramLink(payload.telegramChannelLink ?? null);
+      setSubMt5(payload.mt5 ?? null);
+      if (payload.user.role === 'admin') setAdminAuthenticated(true);
+    } else {
+      setSubUser(null);
+      setSubTelegramLink(null);
+      setSubMt5(null);
+    }
+  }, []);
+
   const fetchAuthStatus = useCallback(async () => {
     try {
       setLoadError(null);
+      let activeSubUser: SubUserProfile | null = null;
+
+      if (!impersonatingRef.current) {
+        try {
+          const subRes = await fetch('/api/sub/me', { cache: 'no-store' });
+          if (subRes.ok) {
+            const subJson = (await subRes.json()) as SubSessionPayload;
+            applySubPayload(subJson);
+            if (subJson.authenticated && subJson.user) {
+              activeSubUser = subJson.user;
+            }
+          }
+        } catch {
+          // Proceed to legacy check if subscription endpoint temporarily unreachable
+        }
+      }
+
+      if (activeSubUser) {
+        setAuthUser(null);
+        setImpersonatingUser(false);
+        return;
+      }
+
       const res = await fetch('/api/auth/me', { cache: 'no-store' });
       if (!res.ok) throw new Error('Unable to reach Gold AI Trader auth service');
       const json = (await res.json()) as {
@@ -215,7 +267,20 @@ export default function App() {
     } finally {
       setAuthChecked(true);
     }
-  }, []);
+  }, [applySubPayload]);
+
+  const refreshSubSession = useCallback(async () => {
+    setSubRefreshing(true);
+    try {
+      const res = await fetch('/api/sub/me', { cache: 'no-store' });
+      if (res.ok) {
+        const payload = (await res.json()) as SubSessionPayload;
+        applySubPayload(payload);
+      }
+    } finally {
+      setSubRefreshing(false);
+    }
+  }, [applySubPayload]);
 
   const fetchCentralData = useCallback(async (opts?: { includeDetails?: boolean; silent?: boolean }) => {
     if (!opts?.silent) setCentralLoading(true);
@@ -321,14 +386,20 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     setIsRefreshing(true);
     try {
-      await Promise.all([
-        fetchUserSnapshot({ silent: true }),
+      const tasks: Promise<unknown>[] = [
         fetchCentralData({ includeDetails: true, silent: true }),
-      ]);
+      ];
+      if (authUser?.status === 'ACTIVE') {
+        tasks.push(fetchUserSnapshot({ silent: true }));
+      }
+      if (subUser) {
+        tasks.push(refreshSubSession());
+      }
+      await Promise.all(tasks);
     } finally {
       setIsRefreshing(false);
     }
-  }, [fetchUserSnapshot, fetchCentralData]);
+  }, [authUser?.status, subUser, fetchUserSnapshot, fetchCentralData, refreshSubSession]);
 
   useEffect(() => {
     if (!isAdminRoute) void fetchAuthStatus();
@@ -342,7 +413,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (isAdminRoute || !authChecked || authUser || !firebaseUser) return;
+    if (isAdminRoute || !authChecked || authUser || subUser || !firebaseUser) return;
     if (autoRestoreAttemptedRef.current === firebaseUser.uid) return;
     autoRestoreAttemptedRef.current = firebaseUser.uid;
     let cancelled = false;
@@ -364,18 +435,35 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [isAdminRoute, authChecked, authUser, firebaseUser]);
+  }, [isAdminRoute, authChecked, authUser, subUser, firebaseUser]);
 
-  // Live SSE + periodic polling for active subscribers
+  // Live central signals polling for active PostgreSQL subscribers & legacy subscribers
+  const hasActiveSignalAccess = Boolean(
+    subUser?.accessAllowed || authUser?.status === 'ACTIVE'
+  );
+
+  useEffect(() => {
+    if (isAdminRoute || !hasActiveSignalAccess) return;
+
+    void fetchCentralData({ includeDetails: true, silent: false });
+
+    const pollTimer = window.setInterval(() => {
+      void fetchCentralData({ includeDetails: true, silent: true });
+    }, 6000);
+
+    return () => {
+      window.clearInterval(pollTimer);
+    };
+  }, [isAdminRoute, hasActiveSignalAccess, fetchCentralData]);
+
+  // Live SSE + snapshot polling for legacy subscriber sessions
   useEffect(() => {
     if (isAdminRoute || !authUser || authUser.status !== 'ACTIVE') return;
 
     void fetchUserSnapshot({ silent: false });
-    void fetchCentralData({ includeDetails: true, silent: false });
 
     const pollTimer = window.setInterval(() => {
       void fetchUserSnapshot({ silent: true });
-      void fetchCentralData({ includeDetails: true, silent: true });
     }, 6000);
 
     const source = new EventSource('/api/feed/stream');
@@ -404,7 +492,7 @@ export default function App() {
       window.clearInterval(pollTimer);
       source.close();
     };
-  }, [isAdminRoute, authUser?.id, authUser?.status, fetchUserSnapshot, fetchCentralData]);
+  }, [isAdminRoute, authUser?.id, authUser?.status, fetchUserSnapshot]);
 
   // Cache closed real TickerAll M15 candles locally
   useEffect(() => {
@@ -437,6 +525,10 @@ export default function App() {
     if (!res.ok || !json.ok || !json.user) {
       throw new Error(json.error || 'Unable to login as selected subscriber');
     }
+    impersonatingRef.current = true;
+    setSubUser(null);
+    setSubTelegramLink(null);
+    setSubMt5(null);
     setAuthUser(json.user);
     setAdminAuthenticated(true);
     setImpersonatingUser(true);
@@ -451,6 +543,7 @@ export default function App() {
     try {
       if (impersonatingUser) {
         await fetch('/api/admin/exit-impersonate', { method: 'POST' });
+        impersonatingRef.current = false;
         setImpersonatingUser(false);
         setAuthUser(null);
         setSnapshot(null);
@@ -458,19 +551,28 @@ export default function App() {
     } catch {
       // Navigate back regardless
     }
+    impersonatingRef.current = false;
     navigateAdmin(true);
   };
 
   const handleLogout = async () => {
     try {
-      await fetch('/api/auth/logout', { method: 'POST' });
+      await Promise.all([
+        fetch('/api/sub/logout', { method: 'POST' }),
+        authUser ? fetch('/api/auth/logout', { method: 'POST' }) : Promise.resolve(),
+      ]);
     } catch {
       // Ignore network error during logout
     }
+    impersonatingRef.current = false;
+    setSubUser(null);
+    setSubTelegramLink(null);
+    setSubMt5(null);
     setAuthUser(null);
     setSnapshot(null);
     setCentralPayload(null);
     setImpersonatingUser(false);
+    setAdminAuthenticated(false);
   };
 
   const handleLinkGoogle = async () => {
@@ -579,7 +681,48 @@ export default function App() {
     );
   }
 
-  if (!authUser || authUser.status !== 'ACTIVE') {
+  if (!subUser && !authUser) {
+    return (
+      <SubscriptionAuthScreen
+        onAuthenticated={async (payload) => {
+          applySubPayload(payload);
+          setActiveTab('dashboard');
+          if (payload.user?.accessAllowed) {
+            await fetchCentralData({ includeDetails: true, silent: false });
+          }
+        }}
+        onNavigateAdmin={() => openAdminSection('dashboard')}
+      />
+    );
+  }
+
+  if (subUser && !subUser.accessAllowed) {
+    return (
+      <SubscriptionRenewScreen
+        user={subUser}
+        paymentSettings={
+          subPaymentSettings ?? {
+            mtnNumber: '',
+            mtnName: '',
+            airtelNumber: '',
+            airtelName: '',
+            zamtelNumber: '',
+            zamtelName: '',
+            binanceUid: '',
+            binanceUsdtAddress: '',
+            binanceUsdtNetwork: '',
+            adminWhatsappNumber: '',
+            paymentInstructions: '',
+          }
+        }
+        onRefresh={refreshSubSession}
+        onLogout={handleLogout}
+        refreshing={subRefreshing}
+      />
+    );
+  }
+
+  if (!subUser && (!authUser || authUser.status !== 'ACTIVE')) {
     return (
       <div className="min-h-screen bg-[#0B0F17] flex flex-col">
         <AuthGateScreen
@@ -600,6 +743,15 @@ export default function App() {
       </div>
     );
   }
+
+  const displayName = subUser?.fullName ?? authUser?.fullName ?? 'Subscriber';
+  const displayPlan = subUser
+    ? `${subUser.planLabel} · ${subUser.daysLeft}d`
+    : `${authUser?.planLabel ?? ''} · ${authUser?.daysLeft ?? 0}d`;
+  const canOpenTelegram = Boolean(subUser?.canAccessTelegram && subTelegramLink);
+  const canSeeAdminLink = Boolean(
+    subUser?.role === 'admin' || adminAuthenticated || !subUser
+  );
 
   const livePrice =
     snapshot?.latestTick?.last ??
@@ -696,38 +848,55 @@ export default function App() {
         <div className="p-4 border-t border-white/10 text-xs space-y-2">
           <div className="flex items-center justify-between text-slate-400 gap-2">
             <span>Subscriber</span>
-            <span className="text-slate-100 font-medium truncate">{authUser.fullName}</span>
+            <span className="text-slate-100 font-medium truncate">{displayName}</span>
           </div>
           <div className="flex items-center justify-between text-slate-400 gap-2">
             <span>Plan</span>
             <span className="font-mono tabular-nums text-[#D4A853]">
-              {authUser.planLabel} · {authUser.daysLeft}d
+              {displayPlan}
             </span>
           </div>
-          <div className="pt-2 border-t border-white/8 flex items-center justify-between gap-2">
+          {canOpenTelegram && subTelegramLink && (
             <a
-              href="/admin"
-              onClick={(e) => {
-                e.preventDefault();
-                navigateAdmin(true);
-              }}
-              className="min-h-[36px] inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-[#D4A853]"
+              href={subTelegramLink}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-1 min-h-[38px] w-full inline-flex items-center justify-center gap-1.5 px-3 rounded-lg bg-sky-500 hover:bg-sky-400 text-[#06111B] text-[11px] font-bold transition-colors"
             >
-              <Lock className="w-3 h-3" />
-              Admin
+              <ExternalLink className="w-3.5 h-3.5" />
+              Telegram Channel
             </a>
-            <button
-              type="button"
-              onClick={() => {
-                setShowChangePinModal(true);
-                setChangePinError(null);
-                setChangePinSuccess(null);
-              }}
-              className="min-h-[36px] inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-[#D4A853]"
-            >
-              <KeyRound className="w-3 h-3" />
-              PIN
-            </button>
+          )}
+          <div className="pt-2 border-t border-white/8 flex items-center justify-between gap-2">
+            {canSeeAdminLink ? (
+              <a
+                href="/admin"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigateAdmin(true);
+                }}
+                className="min-h-[36px] inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-[#D4A853]"
+              >
+                <Lock className="w-3 h-3" />
+                Admin
+              </a>
+            ) : (
+              <span />
+            )}
+            {!subUser && authUser && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowChangePinModal(true);
+                  setChangePinError(null);
+                  setChangePinSuccess(null);
+                }}
+                className="min-h-[36px] inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-[#D4A853]"
+              >
+                <KeyRound className="w-3 h-3" />
+                PIN
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void handleLogout()}
@@ -759,6 +928,18 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {canOpenTelegram && subTelegramLink && (
+              <a
+                href={subTelegramLink}
+                target="_blank"
+                rel="noreferrer"
+                className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-[#06111B] text-[11px] font-bold whitespace-nowrap"
+              >
+                <ExternalLink className="w-3 h-3" />
+                <span className="hidden sm:inline">Telegram Channel</span>
+                <span className="sm:hidden">Telegram</span>
+              </a>
+            )}
             {impersonatingUser && (
               <button
                 type="button"
@@ -924,8 +1105,15 @@ export default function App() {
           {activeTab === 'account' && (
             <AccountSubscriptionView
               user={authUser}
+              subUser={subUser}
+              telegramChannelLink={subTelegramLink}
+              paymentSettings={subPaymentSettings}
+              mt5={subMt5}
+              onMt5Saved={setSubMt5}
+              onRefreshSub={refreshSubSession}
+              refreshingSub={subRefreshing}
               publicConfig={publicConfig}
-              firebaseEmail={firebaseUser?.email ?? authUser.firebaseEmail ?? null}
+              firebaseEmail={firebaseUser?.email ?? authUser?.firebaseEmail ?? null}
               onOpenChangePin={() => {
                 setShowChangePinModal(true);
                 setChangePinError(null);
@@ -965,7 +1153,7 @@ export default function App() {
       </div>
 
       {/* Change PIN Modal */}
-      {showChangePinModal && (
+      {showChangePinModal && authUser && (
         <div
           className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
           onClick={() => setShowChangePinModal(false)}
