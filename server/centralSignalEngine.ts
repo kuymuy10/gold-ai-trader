@@ -519,7 +519,7 @@ export async function evaluateCentralSignalOnce(params: {
       : 'BALANCED';
   const settings: StrategySettings = config.strategySettings;
   const cfg = mergeEmaProConfig(settings.emaPro);
-  const instrument = config.instruments[0] || cfg.xauusdSymbol || 'XAUUSD';
+  const instrument = config.instruments[0] || cfg.xauusdSymbol || 'GOLD';
   const clk = getLusakaClock(nowMs);
   const nowIso = new Date(nowMs).toISOString();
 
@@ -1111,7 +1111,7 @@ export function computeCentralPerformanceStats(
       if (a.realized !== null) realizedRrValues.push(a.realized);
     }
 
-    const instKey = s.instrument || 'XAUUSD';
+    const instKey = s.instrument || 'GOLD';
     instrumentMap.set(instKey, [...(instrumentMap.get(instKey) ?? []), s]);
     const tfKey = s.timeframe || 'M5 / M15 / H1';
     timeframeMap.set(tfKey, [...(timeframeMap.get(tfKey) ?? []), s]);

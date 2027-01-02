@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Lock, Save, Server } from 'lucide-react';
-import type { SubMt5UserSummary } from '../types/subscription';
+import type { Mt5AccountType, SubMt5UserSummary } from '../types/subscription';
 
 interface Mt5DetailsFormProps {
   existing: SubMt5UserSummary | null;
@@ -9,10 +9,14 @@ interface Mt5DetailsFormProps {
 
 export function Mt5DetailsForm({ existing, onSaved }: Mt5DetailsFormProps) {
   const [broker, setBroker] = useState(existing?.broker || '');
+  const [accountType, setAccountType] = useState<Mt5AccountType>(existing?.accountType || 'Demo');
   const [mt5Login, setMt5Login] = useState(existing?.mt5Login || '');
   const [mt5Server, setMt5Server] = useState(existing?.mt5Server || '');
   const [mt5Password, setMt5Password] = useState('');
   const [lotSize, setLotSize] = useState(existing?.lotSize || '0.01');
+  const [followerSymbolOverride, setFollowerSymbolOverride] = useState(
+    existing?.followerSymbolOverride || ''
+  );
   const [consentAccepted, setConsentAccepted] = useState(existing?.consentAccepted || false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -21,9 +25,11 @@ export function Mt5DetailsForm({ existing, onSaved }: Mt5DetailsFormProps) {
   useEffect(() => {
     if (existing) {
       setBroker(existing.broker);
+      setAccountType(existing.accountType || 'Demo');
       setMt5Login(existing.mt5Login);
       setMt5Server(existing.mt5Server);
       setLotSize(existing.lotSize);
+      setFollowerSymbolOverride(existing.followerSymbolOverride || '');
       setConsentAccepted(existing.consentAccepted);
     }
   }, [existing]);
@@ -49,10 +55,12 @@ export function Mt5DetailsForm({ existing, onSaved }: Mt5DetailsFormProps) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           broker: broker.trim(),
+          accountType,
           mt5Login: mt5Login.trim(),
           mt5Server: mt5Server.trim(),
           mt5Password,
           lotSize: lotSize.trim(),
+          followerSymbolOverride: followerSymbolOverride.trim().toUpperCase(),
           consentAccepted,
         }),
       });
@@ -67,7 +75,7 @@ export function Mt5DetailsForm({ existing, onSaved }: Mt5DetailsFormProps) {
       }
       setMt5Password('');
       onSaved(json.mt5);
-      setSuccess('MT5 details saved securely for admin review.');
+      setSuccess('MT5 details saved securely. Admin will verify and configure copy trading.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to submit MT5 details.');
     } finally {
@@ -88,18 +96,25 @@ export function Mt5DetailsForm({ existing, onSaved }: Mt5DetailsFormProps) {
         <div className="flex items-center gap-2">
           <Server className="w-4 h-4 text-[#D4A853]" />
           <h2 className="text-sm font-semibold uppercase tracking-wider text-[#D4A85C]">
-            MT5 Account Details (Auto Trading Plan)
+            MT5 Connection (Auto Trading Plan)
           </h2>
         </div>
         {existing && (
-          <span className={`px-2.5 py-0.5 rounded border text-[11px] font-mono uppercase font-semibold ${statusColor}`}>
-            Status: {existing.status}
-          </span>
+          <div className="flex items-center gap-2">
+            {existing.verifiedAt && (
+              <span className="px-2 py-0.5 rounded border border-sky-500/40 bg-sky-500/15 text-sky-300 text-[10px] font-mono uppercase font-semibold">
+                Verified
+              </span>
+            )}
+            <span className={`px-2.5 py-0.5 rounded border text-[11px] font-mono uppercase font-semibold ${statusColor}`}>
+              Status: {existing.status}
+            </span>
+          </div>
         )}
       </div>
 
       <p className="text-xs text-slate-400">
-        Your MT5 details are encrypted and visible only to the administrator in the Admin Panel. Never shared with other users.
+        Your MT5 credentials are encrypted at rest and visible only to the administrator for TickerAll follower setup. The XM master trades <strong className="text-[#E5B85C]">GOLD</strong>.
       </p>
 
       {existing?.adminNote && (
@@ -123,7 +138,7 @@ export function Mt5DetailsForm({ existing, onSaved }: Mt5DetailsFormProps) {
       <form onSubmit={handleSubmit} className="space-y-3.5">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label className="block text-xs">
-            <span className="text-slate-300">Broker *</span>
+            <span className="text-slate-300">Broker Name *</span>
             <input
               type="text"
               required
@@ -134,7 +149,18 @@ export function Mt5DetailsForm({ existing, onSaved }: Mt5DetailsFormProps) {
             />
           </label>
           <label className="block text-xs">
-            <span className="text-slate-300">MT5 Login *</span>
+            <span className="text-slate-300">MT5 Account Type *</span>
+            <select
+              value={accountType}
+              onChange={(e) => setAccountType(e.target.value === 'Live' ? 'Live' : 'Demo')}
+              className="mt-1 w-full min-h-[42px] px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-white text-xs focus:outline-none focus:border-[#D4A853]"
+            >
+              <option value="Demo">Demo Account</option>
+              <option value="Live">Live Account</option>
+            </select>
+          </label>
+          <label className="block text-xs">
+            <span className="text-slate-300">MT5 Account Number (Login) *</span>
             <input
               type="text"
               required
@@ -157,19 +183,19 @@ export function Mt5DetailsForm({ existing, onSaved }: Mt5DetailsFormProps) {
           </label>
           <label className="block text-xs">
             <span className="text-slate-300">
-              MT5 Password {existing ? '(leave blank to keep saved)' : '*'}
+              Trading Password {existing ? '(leave blank to keep saved)' : '*'}
             </span>
             <input
               type="password"
               required={!existing}
               autoComplete="off"
-              placeholder={existing ? '•••••••• (saved securely)' : 'Enter MT5 password'}
+              placeholder={existing ? '•••••••• (saved securely)' : 'Enter MT5 trading password'}
               value={mt5Password}
               onChange={(e) => setMt5Password(e.target.value)}
               className="mt-1 w-full min-h-[42px] px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-white text-xs font-mono focus:outline-none focus:border-[#D4A853]"
             />
           </label>
-          <label className="block text-xs sm:col-span-2">
+          <label className="block text-xs">
             <span className="text-slate-300">Preferred Lot Size *</span>
             <input
               type="number"
@@ -180,7 +206,17 @@ export function Mt5DetailsForm({ existing, onSaved }: Mt5DetailsFormProps) {
               placeholder="0.01"
               value={lotSize}
               onChange={(e) => setLotSize(e.target.value)}
-              className="mt-1 w-full sm:w-48 min-h-[42px] px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-white text-xs font-mono focus:outline-none focus:border-[#D4A853]"
+              className="mt-1 w-full min-h-[42px] px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-white text-xs font-mono focus:outline-none focus:border-[#D4A853]"
+            />
+          </label>
+          <label className="block text-xs sm:col-span-2">
+            <span className="text-slate-300">Broker Gold Symbol Override (optional)</span>
+            <input
+              type="text"
+              placeholder="Leave blank if your broker uses GOLD (or enter XAUUSD / XAUUSDm)"
+              value={followerSymbolOverride}
+              onChange={(e) => setFollowerSymbolOverride(e.target.value.toUpperCase())}
+              className="mt-1 w-full min-h-[42px] px-3 py-2 rounded bg-[#0B0F17] border border-white/12 text-white text-xs font-mono focus:outline-none focus:border-[#D4A853]"
             />
           </label>
         </div>
@@ -193,7 +229,7 @@ export function Mt5DetailsForm({ existing, onSaved }: Mt5DetailsFormProps) {
             className="mt-0.5 h-4 w-4 accent-[#D4A853]"
           />
           <span>
-            I consent to submitting my MT5 account details and preferred lot size to the Gold AI Trader administrator for Auto Trading review and setup.
+            I consent to submitting my MT5 account details and preferred lot size to the Gold AI Trader administrator for Auto Trading review and TickerAll copy trading setup.
           </span>
         </label>
 

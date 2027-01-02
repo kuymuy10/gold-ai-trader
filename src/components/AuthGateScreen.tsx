@@ -627,13 +627,13 @@ export function AuthGateScreen({
         <div className="text-center space-y-1.5">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded border border-[#D4A853]/30 bg-[#D4A853]/10 text-[#E5B85C] text-xs font-medium">
             <ShieldCheck className="w-3.5 h-3.5" />
-            GOLD / XAUUSD · EMA STOCHASTIC PRO
+            GOLD · EMA STOCHASTIC PRO
           </div>
           <h1 className="text-2xl sm:text-3xl font-display font-bold text-slate-50">
             Gold AI Trader
           </h1>
           <p className="text-xs text-slate-400">
-            Centralized AI &amp; SMC XAUUSD Signals · EMA 9/21/50/200 · Stochastic (14,3,3) · RSI 14 · Gemini AI · Manual MT5 Execution
+            Centralized AI &amp; SMC GOLD Signals · EMA 9/21/50/200 · Stochastic (14,3,3) · RSI 14 · Gemini AI · Manual MT5 Execution
           </p>
         </div>
 

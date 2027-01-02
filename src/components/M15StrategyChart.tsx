@@ -102,7 +102,7 @@ export function M15StrategyChart({
             EMA STOCHASTIC PRO Chart Ready ({symbol} · {activeTf})
           </p>
           <p className="mt-1 text-xs text-slate-400 max-w-md">
-            Waiting for incoming XAUUSD TickerAll candles to plot EMA 9/21/50/200, SMC Order Blocks, FVGs, and BUY/SELL entry levels.
+            Waiting for incoming GOLD TickerAll candles to plot EMA 9/21/50/200, SMC Order Blocks, FVGs, and BUY/SELL entry levels.
           </p>
         </div>
       );

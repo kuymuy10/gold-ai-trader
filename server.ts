@@ -450,7 +450,7 @@ const ADAPTER_DEFAULTS: Record<
 const DEFAULT_BINDINGS: SymbolBinding[] = [
   {
     internalSymbol: 'XAU/USD',
-    upstreamSymbol: 'XAUUSD',
+    upstreamSymbol: 'GOLD',
     contractUnit: '1 troy oz',
     tickSize: 0.01,
     enabled: true,
@@ -736,7 +736,7 @@ function getEffectiveSymbolSpecForUser(user?: StoredUser): SymbolSpecification {
   const cfg = user ? mergeEmaProConfig(user.settings.emaPro) : null;
   const baseSpec: SymbolSpecification = {
     ...spreadTelemetryState.liveSymbolSpec,
-    symbol: cfg?.xauusdSymbol || spreadTelemetryState.liveSymbolSpec.symbol || 'XAUUSD',
+    symbol: cfg?.xauusdSymbol || spreadTelemetryState.liveSymbolSpec.symbol || 'GOLD',
     commissionPerLot:
       cfg && cfg.commissionPerLot > 0 ? cfg.commissionPerLot : policy.commissionPerLot,
   };
@@ -1323,7 +1323,7 @@ function applyLiveBrokerBalanceUpdate(
 }
 
 function isGoldSymbol(symbol: string | null | undefined): boolean {
-  const upper = (symbol || 'XAUUSD').toUpperCase();
+  const upper = (symbol || 'GOLD').toUpperCase();
   return upper.includes('XAU') || upper.includes('GOLD');
 }
 
@@ -2202,7 +2202,7 @@ function evaluateUserOnProxyTick(user: StoredUser, price: number | null, nowMs: 
         strategyModule: 'EMA_STOCHASTIC_PRO',
         setupType: sig.setupType,
         action: sig.action,
-        symbol: sig.symbol || 'XAUUSD',
+        symbol: sig.symbol || 'GOLD',
         price: sig.entry,
         stop: sig.stop,
         tp1: sig.tp1,
@@ -4251,6 +4251,27 @@ async function startServer() {
     );
   }
 
+  // Migrate legacy single-instrument default XAUUSD -> GOLD for XM Master architecture
+  try {
+    const centralSlice = getCentralStoreSlice();
+    if (
+      centralSlice.centralSignalConfig &&
+      Array.isArray(centralSlice.centralSignalConfig.instruments) &&
+      (centralSlice.centralSignalConfig.instruments.length === 0 ||
+        (centralSlice.centralSignalConfig.instruments.length === 1 &&
+          centralSlice.centralSignalConfig.instruments[0].toUpperCase() === 'XAUUSD'))
+    ) {
+      centralSlice.centralSignalConfig.instruments = ['GOLD'];
+      if (centralSlice.centralSignalConfig.strategySettings?.emaPro) {
+        centralSlice.centralSignalConfig.strategySettings.emaPro.xauusdSymbol = 'GOLD';
+      }
+      saveStoreNow();
+      console.log('[gold-symbol] Migrated centralSignalConfig default instrument to GOLD');
+    }
+  } catch {
+    // Non-fatal
+  }
+
   void hydratePublicConfigFromFirestore();
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -5352,7 +5373,7 @@ async function startServer() {
         lusakaWeekday: clock.weekday,
         isWeekend: clock.isWeekend,
         phase: phaseRes.phase,
-        symbol: activeSig.symbol || 'XAUUSD',
+        symbol: activeSig.symbol || 'GOLD',
         proposedSide,
         entry: proposedEntry,
         stop: proposedStop,
@@ -5584,7 +5605,7 @@ async function startServer() {
           lusakaWeekday: clock.weekday,
           isWeekend: clock.isWeekend,
           phase: phaseRes.phase,
-          symbol: body.symbol || user.settings.emaPro?.xauusdSymbol || 'XAUUSD',
+          symbol: body.symbol || user.settings.emaPro?.xauusdSymbol || 'GOLD',
           proposedSide: side,
           entry: roundToDigits(entryPrice, manualSpec.digits),
           stop: roundToDigits(stopPrice, manualSpec.digits),
@@ -5643,7 +5664,7 @@ async function startServer() {
           strategy: session,
           strategyModule: 'EMA_STOCHASTIC_PRO',
           action: 'BLOCKED',
-          symbol: body.symbol || user.settings.emaPro?.xauusdSymbol || 'XAUUSD',
+          symbol: body.symbol || user.settings.emaPro?.xauusdSymbol || 'GOLD',
           price: round2(entryPrice),
           aiConfidence: aiResult.approval.confidencePct,
           signalStatus: aiResult.approval.status === 'WAITING FOR CONFIRMATION' ? 'WAITING' : 'REJECTED',
@@ -5668,7 +5689,7 @@ async function startServer() {
     const activeStrategyModule = 'EMA_STOCHASTIC_PRO' as const;
     const tradeId = body.id || `trd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const signalId = body.signalId || `man-${tradeId}`;
-    const symbol = body.symbol || user.settings.emaPro?.xauusdSymbol || 'XAUUSD';
+    const symbol = body.symbol || user.settings.emaPro?.xauusdSymbol || 'GOLD';
     const isSignalOnlyManual =
       body.executionStatus === 'SIGNAL_ONLY' || body.status === 'SIGNALED';
 
@@ -6364,7 +6385,7 @@ async function startServer() {
       notifications: slice.centralNotifications,
       livePrice: monitoring.lastTickPrice,
       feedConnected: monitoring.feedConnected,
-      instrument: slice.centralSignalConfig.instruments[0] || 'XAUUSD',
+      instrument: slice.centralSignalConfig.instruments[0] || 'GOLD',
       nowMs,
     });
 
@@ -6750,7 +6771,7 @@ async function startServer() {
       minRrConfig: body.minRrConfig
         ? setMinRrConfig(body.minRrConfig, 'Admin')
         : getMinRrConfig(),
-      instruments: nextInstruments.length > 0 ? nextInstruments : ['XAUUSD'],
+      instruments: nextInstruments.length > 0 ? nextInstruments : ['GOLD'],
       defaultTimeframe:
         typeof body.defaultTimeframe === 'string' && body.defaultTimeframe.trim()
           ? body.defaultTimeframe.trim()
@@ -7091,7 +7112,7 @@ async function startServer() {
     const notif = createCentralNotification({
       type: 'ADMIN_ANNOUNCEMENT',
       signalId: null,
-      instrument: slice.centralSignalConfig.instruments[0] || 'XAUUSD',
+      instrument: slice.centralSignalConfig.instruments[0] || 'GOLD',
       title,
       message,
       severity: body.severity || 'INFO',
@@ -7869,7 +7890,7 @@ async function startServer() {
           notifications: centralSlice.centralNotifications,
           livePrice: centralMon.lastTickPrice,
           feedConnected: centralMon.feedConnected,
-          instrument: centralSlice.centralSignalConfig.instruments[0] || 'XAUUSD',
+          instrument: centralSlice.centralSignalConfig.instruments[0] || 'GOLD',
           nowMs,
         });
         for (const evt of centralMonRes.transitionEvents) {

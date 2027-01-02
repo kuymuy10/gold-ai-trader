@@ -20,7 +20,7 @@ import { getEffectiveSideEntryPrice, roundToDigits } from '../utils/dynamicSprea
 import { inferSymbolDigits } from '../utils/telegramSignalParser';
 
 function formatRowPrice(val: number, symbol: string | null | undefined, goldDigits: number): string {
-  const sym = (symbol || 'XAUUSD').toUpperCase();
+  const sym = (symbol || 'GOLD').toUpperCase();
   const isGold = sym.includes('XAU') || sym.includes('GOLD');
   const digits = isGold ? goldDigits : inferSymbolDigits(sym);
   return isGold ? `$${val.toFixed(digits)}` : val.toFixed(digits);
@@ -136,7 +136,7 @@ export function TradeLogView({
     if (!Number.isFinite(entryVal) || entryVal <= 0) {
       setSubmitNotice({
         ok: false,
-        text: 'Enter a valid positive XAUUSD entry price (or wait for a live feed price).',
+        text: 'Enter a valid positive GOLD entry price (or wait for a live feed price).',
       });
       return;
     }
@@ -252,7 +252,7 @@ export function TradeLogView({
               <p className="text-xs text-slate-400">
                 Signal Analytics vs Verified Execution Performance · {snapshot.bot?.symbolSpec?.contractSize ?? 100}{' '}
                 {(snapshot.bot?.symbolSpec?.currency ?? 'USD') === 'USC' ? 'cent-oz' : 'oz'} / 1.00 lot{' '}
-                {snapshot.bot?.symbolSpec?.symbol ?? 'XAUUSD'}
+                {snapshot.bot?.symbolSpec?.symbol ?? 'GOLD'}
               </p>
             </div>
           </div>
@@ -642,7 +642,7 @@ export function TradeLogView({
                       </td>
                       <td className="py-3 pr-3 font-sans text-slate-200 whitespace-nowrap">
                         <div>{formatSessionLabel(tr.session)}</div>
-                        <div className="text-[10px] font-mono text-slate-400">{tr.symbol || 'XAUUSD'}</div>
+                        <div className="text-[10px] font-mono text-slate-400">{tr.symbol || 'GOLD'}</div>
                       </td>
                       <td className="py-3 pr-3">
                         <span

@@ -508,7 +508,7 @@ export function createDefaultCentralSignalConfig(): CentralSignalConfig {
     autoPublish: true,
     activeMode: 'BALANCED',
     minRrConfig: { ...DEFAULT_MIN_RR_CONFIG },
-    instruments: ['XAUUSD'],
+    instruments: ['GOLD'],
     defaultTimeframe: 'M5 / M15 / H1',
     signalExpiryMinutes: 15,
     strategySettings: {

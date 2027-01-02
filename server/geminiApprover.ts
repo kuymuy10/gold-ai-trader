@@ -77,7 +77,7 @@ export interface ReviewTradeResult {
   approval: AiTradeApproval;
 }
 
-const EMA_PRO_SYSTEM_INSTRUCTION = `You are the Independent Senior Risk & Execution Approver AI for GOLD AI TRADER running the EMA STOCHASTIC PRO XAUUSD algorithmic desk (single-price TickerAPI feed & user MT5 broker bridge across XM, Exness, Weltrade, and other MT5 brokers).
+const EMA_PRO_SYSTEM_INSTRUCTION = `You are the Independent Senior Risk & Execution Approver AI for GOLD AI TRADER running the EMA STOCHASTIC PRO GOLD algorithmic desk (single-price TickerAPI feed & XM MT5 Master / follower bridge).
 Evaluate the trade candidate objectively using measurable evidence across all criteria:
 1. Strict H1 + M15 Trend Agreement: H1 (EMA21/50/200) and M15 (EMA9/21/50/200) MUST strictly agree in direction; counter-trend setups or H1/M15 conflicts MUST be REJECTED
 2. M5 Macro & Entry Timing: M5 EMA50/200 aligns with trend direction and price pulls back cleanly to M15/M5 EMA21
@@ -352,7 +352,7 @@ export async function reviewTradeWithGeminiApprover(
   try {
     const response = await client.models.generateContent({
       model: GEMINI_APPROVER_MODEL,
-      contents: `Evaluate this XAUUSD EMA STOCHASTIC PRO trade candidate and return APPROVED, REJECTED, or WAITING FOR CONFIRMATION:\n${JSON.stringify(promptPayload, null, 2)}`,
+      contents: `Evaluate this GOLD EMA STOCHASTIC PRO trade candidate and return APPROVED, REJECTED, or WAITING FOR CONFIRMATION:\n${JSON.stringify(promptPayload, null, 2)}`,
       config: {
         systemInstruction: EMA_PRO_SYSTEM_INSTRUCTION,
         responseMimeType: 'application/json',

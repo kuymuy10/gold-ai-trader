@@ -58,7 +58,7 @@ export const DEFAULT_STRATEGY_SETTINGS: StrategySettings = {
     maxQuoteAgeSeconds: 15,
     signalExpiryMinutes: 15,
     maxEntryDeviationPips: 15,
-    xauusdSymbol: 'XAUUSD',
+    xauusdSymbol: 'GOLD',
     demoOnlyMode: true,
     liveTradingAuthorized: false,
     allowBuy: true,

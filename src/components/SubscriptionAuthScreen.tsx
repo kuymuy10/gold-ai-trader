@@ -1,6 +1,6 @@
-import { useState } from 'react';
-import { Lock, ShieldCheck, UserPlus, LogIn } from 'lucide-react';
-import { SUB_PLANS, type SubSessionPayload } from '../types/subscription';
+import { useEffect, useState } from 'react';
+import { Gift, Lock, LogIn, ShieldCheck, UserPlus } from 'lucide-react';
+import { SUB_PLANS, type SubPlan, type SubPlanMeta, type SubSessionPayload } from '../types/subscription';
 
 interface SubscriptionAuthScreenProps {
   onAuthenticated: (payload: SubSessionPayload) => void;
@@ -11,7 +11,19 @@ export function SubscriptionAuthScreen({
   onAuthenticated,
   onNavigateAdmin,
 }: SubscriptionAuthScreenProps) {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register'>(() => {
+    if (typeof window === 'undefined') return 'login';
+    const path = window.location.pathname.toLowerCase();
+    const params = new URLSearchParams(window.location.search);
+    if (path === '/register' || params.get('ref')) return 'register';
+    return 'login';
+  });
+  const [referralCode, setReferralCode] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    const params = new URLSearchParams(window.location.search);
+    return (params.get('ref') || '').trim().toUpperCase();
+  });
+  const [plans, setPlans] = useState<Record<SubPlan, SubPlanMeta>>(SUB_PLANS);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -22,6 +34,23 @@ export function SubscriptionAuthScreen({
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/sub/payment-settings')
+      .then((r) => r.json())
+      .then((json: { ok?: boolean; plans?: Record<SubPlan, SubPlanMeta> }) => {
+        if (active && json.ok && json.plans) {
+          setPlans(json.plans);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const trialHours = plans.FREE_TRIAL.durationHours ?? plans.FREE_TRIAL.durationDays * 24;
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,6 +91,7 @@ export function SubscriptionAuthScreen({
           email: email.trim(),
           phone: phone.trim(),
           password,
+          referralCode: referralCode.trim() || undefined,
         }),
       });
       const json = (await res.json().catch(() => ({}))) as Partial<SubSessionPayload> & {
@@ -86,13 +116,13 @@ export function SubscriptionAuthScreen({
         <div className="text-center space-y-2">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded border border-[#D4A853]/35 bg-[#D4A853]/10 text-[#E5B85C] text-[11px] font-semibold uppercase tracking-wider">
             <ShieldCheck className="w-3.5 h-3.5" />
-            GOLD / XAUUSD · AI SIGNAL PLATFORM
+            GOLD · AI SIGNAL &amp; XM MASTER PLATFORM
           </div>
           <h1 className="text-2xl sm:text-3xl font-display font-bold text-white">
             Gold AI Trader
           </h1>
           <p className="text-xs sm:text-sm text-slate-400">
-            Live XAUUSD signals powered by TickerAll, SMC, EMA 9/21/50/200, Stochastic &amp; Telegram alerts.
+            Live GOLD signals powered by TickerAll, SMC, EMA 9/21/50/200, Stochastic &amp; Telegram alerts.
           </p>
         </div>
 
@@ -127,7 +157,7 @@ export function SubscriptionAuthScreen({
               }`}
             >
               <UserPlus className="w-3.5 h-3.5" />
-              Register (3-Day Free Trial)
+              Register ({trialHours}h Trial)
             </button>
           </div>
 
@@ -179,9 +209,18 @@ export function SubscriptionAuthScreen({
                 <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 px-3.5 py-2.5 text-xs text-emerald-200 flex items-start gap-2">
                   <Lock className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                   <span>
-                    New accounts automatically start with a <strong>3-day Free Trial</strong> (bot access only). One trial per email and phone number.
+                    New accounts automatically start with a <strong>{trialHours}-hour Free Trial</strong> (bot &amp; GOLD signals dashboard only). One trial per email and phone number; no auto-renewal.
                   </span>
                 </div>
+
+                {referralCode && (
+                  <div className="rounded-lg border border-[#D4A853]/40 bg-[#D4A853]/10 px-3.5 py-2.5 text-xs text-[#F3CF7F] flex items-center gap-2">
+                    <Gift className="w-4 h-4 text-[#D4A853] shrink-0" />
+                    <span>
+                      Invitation code applied: <strong className="font-mono">{referralCode}</strong>
+                    </span>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <label className="block text-xs">
@@ -231,6 +270,16 @@ export function SubscriptionAuthScreen({
                       className="mt-1.5 w-full min-h-[44px] px-3.5 py-2 rounded-lg bg-[#0B0F17] border border-white/12 text-slate-100 text-sm focus:outline-none focus:border-[#D4A853]"
                     />
                   </label>
+                  <label className="block text-xs sm:col-span-2">
+                    <span className="text-slate-400 font-medium">Invitation / Referral Code (optional)</span>
+                    <input
+                      type="text"
+                      placeholder="e.g. GOLD-ABCD1234"
+                      value={referralCode}
+                      onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
+                      className="mt-1.5 w-full min-h-[44px] px-3.5 py-2 rounded-lg bg-[#0B0F17] border border-white/12 text-slate-100 text-xs font-mono focus:outline-none focus:border-[#D4A853]"
+                    />
+                  </label>
                 </div>
 
                 <button
@@ -238,16 +287,16 @@ export function SubscriptionAuthScreen({
                   disabled={busy}
                   className="w-full min-h-[46px] rounded-lg bg-[#D4A853] hover:bg-[#E0B866] text-[#0B0F17] text-sm font-bold disabled:opacity-50 transition-colors"
                 >
-                  {busy ? 'Creating account...' : 'Create Account & Start 3-Day Free Trial'}
+                  {busy ? 'Creating account...' : `Create Account & Start ${trialHours}-Hour Free Trial`}
                 </button>
               </form>
             )}
           </div>
         </div>
 
-        {/* 3 Subscription Plans Overview */}
+        {/* 3 Subscription Plans Overview (dynamically synced with Admin pricing) */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {([SUB_PLANS.FREE_TRIAL, SUB_PLANS.PREMIUM, SUB_PLANS.AUTO_TRADING] as const).map((p) => (
+          {([plans.FREE_TRIAL, plans.PREMIUM, plans.AUTO_TRADING] as const).map((p) => (
             <div
               key={p.id}
               className={`rounded-xl border p-4 space-y-2 ${
@@ -261,7 +310,7 @@ export function SubscriptionAuthScreen({
                   {p.label}
                 </span>
                 <span className="text-[10px] font-mono text-[#E5B85C]">
-                  {p.durationDays}d
+                  {p.id === 'FREE_TRIAL' ? `${trialHours}h` : `${p.durationDays}d`}
                 </span>
               </div>
               <div className="font-mono text-lg font-bold text-[#E5B85C]">

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
   Eye,
   EyeOff,
   RefreshCw,
@@ -15,17 +17,28 @@ import type {
   AdminSubUserAction,
   Mt5Status,
   SubAdminSettings,
+  SubPlan,
   SubUserProfile,
 } from '../types/subscription';
 
 type SubAdminTab = 'users' | 'payment' | 'mt5';
 
-export function AdminSubscriptionsPanel() {
-  const [tab, setTab] = useState<SubAdminTab>('users');
+interface AdminSubscriptionsPanelProps {
+  initialTab?: SubAdminTab;
+  planFilter?: 'ALL' | SubPlan;
+}
+
+export function AdminSubscriptionsPanel({
+  initialTab = 'users',
+  planFilter = 'ALL',
+}: AdminSubscriptionsPanelProps = {}) {
+  const [tab, setTab] = useState<SubAdminTab>(initialTab);
+  const [activePlanFilter, setActivePlanFilter] = useState<'ALL' | SubPlan>(planFilter);
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [copiedMt5Id, setCopiedMt5Id] = useState<number | null>(null);
 
   const [users, setUsers] = useState<SubUserProfile[]>([]);
   const [search, setSearch] = useState('');
@@ -43,6 +56,22 @@ export function AdminSubscriptionsPanel() {
     adminWhatsappNumber: '',
     paymentInstructions: '',
     telegramChannelLink: '',
+    premiumPriceZmw: 300,
+    premiumPriceUsd: 15,
+    premiumDurationDays: 30,
+    autoPriceZmw: 500,
+    autoPriceUsd: 25,
+    autoDurationDays: 30,
+    trialDurationHours: 72,
+    telegramAutoRevoke: true,
+    referralEnabled: false,
+    referralBonusType: 'PERCENTAGE',
+    referralBonusValue: 0,
+    referralBonusCurrency: 'ZMW',
+    referralEligiblePlans: ['PREMIUM', 'AUTO_TRADING'],
+    referralRecurring: false,
+    referralMinPayment: 0,
+    referralRequireApproval: true,
     updatedAt: '',
     updatedBy: '',
   });
@@ -100,6 +129,14 @@ export function AdminSubscriptionsPanel() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
+    setActivePlanFilter(planFilter);
+  }, [planFilter]);
 
   const handleUserAction = async (userId: number, action: AdminSubUserAction) => {
     setBusyKey(`u-${userId}-${action}`);
@@ -223,7 +260,73 @@ export function AdminSubscriptionsPanel() {
     }
   };
 
+  const handleCopyAllMt5 = async (row: AdminMt5UserRow) => {
+    let pw = revealedPasswords[row.userId];
+    if (pw === undefined) {
+      try {
+        const res = await fetch(`/api/admin/sub/mt5-users/${row.userId}/reveal-password`, {
+          method: 'POST',
+        });
+        const json = (await res.json().catch(() => ({}))) as { ok?: boolean; password?: string };
+        if (res.ok && json.ok && json.password) {
+          pw = json.password;
+          setRevealedPasswords((prev) => ({ ...prev, [row.userId]: pw! }));
+        }
+      } catch {
+        pw = '(could not reveal)';
+      }
+    }
+    const text = [
+      `Subscriber: ${row.fullName} (${row.email})`,
+      `Broker: ${row.broker}`,
+      `Account Type: ${row.accountType || 'Demo'}`,
+      `MT5 Login: ${row.mt5Login}`,
+      `MT5 Server: ${row.mt5Server}`,
+      `Password: ${pw ?? '(hidden)'}`,
+      `Lot Size: ${row.lotSize}`,
+      `Symbol Override: ${row.followerSymbolOverride || 'GOLD (default)'}`,
+      `Status: ${row.status}`,
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedMt5Id(row.userId);
+      setTimeout(() => setCopiedMt5Id(null), 2000);
+      setNotice(`Copied all MT5 details for ${row.fullName}.`);
+    } catch {
+      setError('Clipboard copy failed on this browser.');
+    }
+  };
+
+  const handleVerifyMt5 = async (userId: number) => {
+    setBusyKey(`mt5-${userId}`);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/admin/sub/mt5-users/${userId}/status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'connected', verified: true, adminNote: noteDrafts[userId] ?? '' }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; mt5?: AdminMt5UserRow };
+      if (!res.ok || !json.ok) {
+        setError(json.error || 'Could not verify MT5 account.');
+        return;
+      }
+      setMt5Rows((prev) =>
+        prev.map((r) =>
+          r.userId === userId
+            ? { ...r, status: 'connected', verifiedAt: json.mt5?.verifiedAt || new Date().toISOString() }
+            : r
+        )
+      );
+      setNotice('MT5 account marked verified and connected.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const filteredUsers = users.filter((u) => {
+    if (activePlanFilter !== 'ALL' && u.plan !== activePlanFilter) return false;
     const q = search.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -615,10 +718,16 @@ export function AdminSubscriptionsPanel() {
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 bg-[#111722] rounded p-3 border border-white/8 font-mono">
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 bg-[#111722] rounded p-3 border border-white/8 font-mono">
                     <div>
                       <div className="text-[10px] text-slate-400 font-sans">Broker</div>
                       <div className="text-white">{row.broker}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400 font-sans">Type</div>
+                      <div className={row.accountType === 'Live' ? 'text-rose-300 font-bold' : 'text-sky-300 font-bold'}>
+                        {row.accountType || 'Demo'}
+                      </div>
                     </div>
                     <div>
                       <div className="text-[10px] text-slate-400 font-sans">MT5 Login</div>
@@ -632,6 +741,10 @@ export function AdminSubscriptionsPanel() {
                       <div className="text-[10px] text-slate-400 font-sans">Lot Size</div>
                       <div className="text-[#E5B85C]">{row.lotSize}</div>
                     </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400 font-sans">Symbol Map</div>
+                      <div className="text-slate-200">{row.followerSymbolOverride || 'GOLD'}</div>
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 bg-[#111722] rounded p-2.5 border border-white/8">
@@ -639,22 +752,48 @@ export function AdminSubscriptionsPanel() {
                       <span className="text-slate-400 font-sans mr-2">MT5 Password:</span>
                       <span className="text-white">{revealed !== undefined ? revealed : row.passwordMasked}</span>
                     </div>
-                    <button
-                      type="button"
-                      disabled={busyKey === `rev-${row.userId}`}
-                      onClick={() => void handleToggleRevealPassword(row.userId)}
-                      className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-white/15 bg-white/[0.04] hover:bg-white/[0.09] text-[11px] text-slate-200"
-                    >
-                      {revealed !== undefined ? (
-                        <>
-                          <EyeOff className="w-3.5 h-3.5 text-[#D4A853]" /> Hide
-                        </>
-                      ) : (
-                        <>
-                          <Eye className="w-3.5 h-3.5 text-[#D4A853]" /> Reveal
-                        </>
-                      )}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyAllMt5(row)}
+                        className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#D4A853] hover:bg-[#E0B866] text-[#0B0F17] text-[11px] font-bold"
+                      >
+                        {copiedMt5Id === row.userId ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" /> Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" /> Copy All MT5
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyKey === `mt5-${row.userId}`}
+                        onClick={() => void handleVerifyMt5(row.userId)}
+                        className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 text-[11px] font-semibold"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {row.verifiedAt ? 'Verified' : 'Verify & Connect'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyKey === `rev-${row.userId}`}
+                        onClick={() => void handleToggleRevealPassword(row.userId)}
+                        className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-white/15 bg-white/[0.04] hover:bg-white/[0.09] text-[11px] text-slate-200"
+                      >
+                        {revealed !== undefined ? (
+                          <>
+                            <EyeOff className="w-3.5 h-3.5 text-[#D4A853]" /> Hide
+                          </>
+                        ) : (
+                          <>
+                            <Eye className="w-3.5 h-3.5 text-[#D4A853]" /> Reveal
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flex flex-col sm:flex-row gap-2">

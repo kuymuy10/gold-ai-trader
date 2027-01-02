@@ -801,7 +801,7 @@ export default function App() {
                 Gold AI Trader
               </span>
               <span className="block text-[10px] uppercase tracking-wider text-slate-400">
-                Signals Only · XAUUSD
+                Signals Only · GOLD
               </span>
             </button>
             <button
@@ -1039,7 +1039,7 @@ export default function App() {
                   centralAnalysis?.activeMode ??
                   'BALANCED') as StrategyMode
               }
-              symbol={snapshot?.config?.symbol || 'XAUUSD'}
+              symbol={snapshot?.config?.symbol || 'GOLD'}
               closedCandles={snapshot?.bot?.closedCandles ?? []}
               currentCandle={snapshot?.bot?.currentCandle ?? null}
               closedM5Candles={snapshot?.bot?.closedM5Candles ?? []}
@@ -1052,7 +1052,7 @@ export default function App() {
 
           {activeTab === 'market' && (
             <MarketOverviewView
-              symbol={snapshot?.config?.symbol || 'XAUUSD'}
+              symbol={snapshot?.config?.symbol || 'GOLD'}
               monitoring={centralPayload?.monitoring ?? null}
               analysis={centralAnalysis ?? centralPayload?.analysis ?? null}
               ticks={snapshot?.recentTicks ?? []}

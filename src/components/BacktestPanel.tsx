@@ -330,7 +330,7 @@ export function BacktestPanel({
           <div className="flex items-center gap-2">
             <BarChart3 className="w-4 h-4 text-[#E5B85C]" />
             <h2 className="text-base font-display font-bold text-slate-50">
-              EMA STOCHASTIC PRO Backtest — Real TickerAll XAUUSD History
+              EMA STOCHASTIC PRO Backtest — Real TickerAll GOLD History
             </h2>
           </div>
           <p className="mt-1 text-xs text-slate-400">
@@ -447,7 +447,7 @@ export function BacktestPanel({
               {fetchError || summary?.errorMessage || 'No Real Data - Connect Master Feed First'}
             </div>
             <p className="text-xs text-slate-300">
-              Backtest strictly uses real XAUUSD/GOLD candles from the Admin Master TickerAll Feed. No simulated, demo, or random trades will ever be generated.
+              Backtest strictly uses real GOLD candles from the Admin Master TickerAll Feed. No simulated, demo, or random trades will ever be generated.
             </p>
           </div>
         </div>

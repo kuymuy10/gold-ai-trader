@@ -350,7 +350,7 @@ export function SessionBotView({
         strategyModule,
         marketCondition: emaPro?.marketCondition ?? undefined,
         session: activeSessionTag,
-        symbol: symbolSpec?.symbol || snapshot.config.symbol || emaCfg.xauusdSymbol || 'XAUUSD',
+        symbol: symbolSpec?.symbol || snapshot.config.symbol || emaCfg.xauusdSymbol || 'GOLD',
         side,
         entry,
         stop,

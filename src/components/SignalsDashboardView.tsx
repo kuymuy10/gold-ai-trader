@@ -717,7 +717,7 @@ export function SignalsDashboardView({
             </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Centralized AI-powered XAUUSD signals for manual MT5 execution. All subscribers receive identical levels simultaneously.
+            Centralized AI-powered GOLD signals for manual MT5 execution. All subscribers receive identical levels simultaneously.
           </p>
         </div>
         <button

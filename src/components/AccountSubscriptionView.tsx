@@ -1,8 +1,12 @@
+import { useEffect, useState } from 'react';
 import {
   Bell,
+  Check,
   CheckCircle2,
   Cloud,
+  Copy,
   ExternalLink,
+  Gift,
   KeyRound,
   Lock,
   MessageCircle,
@@ -14,6 +18,7 @@ import type {
   SubMt5UserSummary,
   SubPaymentSettingsPublic,
   SubUserProfile,
+  UserReferralDashboard,
 } from '../types/subscription';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SubscriptionPaymentDetails } from './SubscriptionPaymentDetails';
@@ -52,6 +57,36 @@ export function AccountSubscriptionView({
   onOpenNotifications,
   onLogout,
 }: AccountSubscriptionViewProps) {
+  const [referral, setReferral] = useState<UserReferralDashboard | null>(null);
+  const [copiedRef, setCopiedRef] = useState(false);
+
+  useEffect(() => {
+    if (!subUser) return;
+    let active = true;
+    fetch('/api/sub/referrals')
+      .then((r) => r.json())
+      .then((json: { ok?: boolean; referral?: UserReferralDashboard }) => {
+        if (active && json.ok && json.referral) {
+          setReferral(json.referral);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [subUser?.id]);
+
+  const handleCopyLink = async () => {
+    if (!referral?.referralLink) return;
+    try {
+      await navigator.clipboard.writeText(referral.referralLink);
+      setCopiedRef(true);
+      setTimeout(() => setCopiedRef(false), 2000);
+    } catch {
+      // Fallback ignored
+    }
+  };
+
   if (subUser) {
     const canOpenTelegram = Boolean(subUser.canAccessTelegram && telegramChannelLink);
     const expiryDate = new Date(subUser.subscriptionExpiresAt).toLocaleString();
@@ -69,7 +104,7 @@ export function AccountSubscriptionView({
               Account &amp; Subscription
             </h1>
             <p className="text-xs sm:text-sm text-slate-400 mt-1">
-              Manage your plan, renewal details, Telegram access, and account settings.
+              Manage your plan, renewal details, Telegram access, MT5 setup, and invitations.
             </p>
           </div>
           {onRefreshSub && (
@@ -121,9 +156,13 @@ export function AccountSubscriptionView({
                 <dd className="text-[#E5B85C] font-semibold">{subUser.planLabel}</dd>
               </div>
               <div className="py-2.5 flex justify-between gap-2">
-                <dt className="text-slate-400">Days Remaining</dt>
+                <dt className="text-slate-400">Time Remaining</dt>
                 <dd className="font-mono tabular-nums text-[#D4A853] font-semibold">
-                  {subUser.accessAllowed ? `${subUser.daysLeft} days` : '0 days'}
+                  {subUser.accessAllowed
+                    ? subUser.plan === 'FREE_TRIAL'
+                      ? `${subUser.hoursLeft} hrs`
+                      : `${subUser.daysLeft} days`
+                    : '0'}
                 </dd>
               </div>
               <div className="py-2.5 flex justify-between gap-2">
@@ -147,7 +186,7 @@ export function AccountSubscriptionView({
               <div className="rounded-lg border border-white/10 bg-[#0B0F17] p-3 flex items-start gap-2.5 text-xs text-slate-300">
                 <Lock className="w-4 h-4 text-[#D4A853] shrink-0 mt-0.5" />
                 <span>
-                  Telegram Channel access is available on <strong className="text-white">Premium (K300 / $15)</strong> and <strong className="text-white">Auto Trading (K500 / $25)</strong> plans.
+                  Telegram Channel access is available on <strong className="text-white">Premium</strong> and <strong className="text-white">Auto Trading</strong> plans.
                 </span>
               </div>
             ) : null}
@@ -165,10 +204,10 @@ export function AccountSubscriptionView({
                 <div className="font-semibold text-white">Plan Privileges</div>
                 <p>
                   {subUser.plan === 'AUTO_TRADING'
-                    ? 'Full bot signals, private Telegram channel access, and MT5 details form.'
+                    ? 'Full GOLD bot signals, private Telegram channel access, and MT5 connection form.'
                     : subUser.plan === 'PREMIUM'
-                      ? 'Full bot signals and private Telegram channel access.'
-                      : '3-day trial includes live bot signals and SMC/EMA/Stochastic analysis.'}
+                      ? 'Full GOLD bot signals and private Telegram channel access.'
+                      : '72-hour trial includes live GOLD bot signals and SMC/EMA/Stochastic analysis.'}
                 </p>
               </div>
             </div>
@@ -197,6 +236,91 @@ export function AccountSubscriptionView({
             </div>
           </section>
         </div>
+
+        {/* One-Tier Invitation & Referral Dashboard */}
+        {referral && (
+          <section className="bg-[#0E131D] border border-[#D4A853]/30 rounded-lg p-4 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Gift className="w-4 h-4 text-[#D4A853]" />
+                <h2 className="text-sm font-semibold uppercase tracking-wider text-[#D4A85C]">
+                  Invitation &amp; Referral Dashboard (1-Tier)
+                </h2>
+              </div>
+              <span
+                className={`px-2 py-0.5 rounded text-[10px] font-mono uppercase border ${
+                  referral.referralEnabled
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                    : 'border-slate-600 bg-slate-800/40 text-slate-400'
+                }`}
+              >
+                {referral.referralEnabled ? 'Program Active' : 'Program Paused by Admin'}
+              </span>
+            </div>
+
+            <div className="rounded-lg border border-white/10 bg-[#0B0F17] p-3 flex flex-col sm:flex-row sm:items-center gap-2">
+              <div className="flex-1 min-w-0">
+                <div className="text-[10px] uppercase tracking-wider text-slate-400 mb-0.5">
+                  Your Personal Invitation Link (Code: {referral.referralCode})
+                </div>
+                <div className="font-mono text-xs text-[#E5B85C] truncate">
+                  {referral.referralLink}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopyLink()}
+                className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E0B866] text-[#0B0F17] text-xs font-bold shrink-0"
+              >
+                {copiedRef ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedRef ? 'Copied' : 'Copy Link'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-center">
+              {[
+                { label: 'Total Invited', value: String(referral.totalInvited) },
+                { label: 'Registered', value: String(referral.registeredReferrals) },
+                { label: 'Paying Users', value: String(referral.payingReferrals) },
+                { label: 'Pending Bonus', value: `${referral.bonusCurrency} ${referral.pendingBonuses.toFixed(2)}` },
+                { label: 'Approved Bonus', value: `${referral.bonusCurrency} ${referral.approvedBonuses.toFixed(2)}` },
+                { label: 'Total Earnings', value: `${referral.bonusCurrency} ${referral.totalEarnings.toFixed(2)}` },
+              ].map((stat) => (
+                <div key={stat.label} className="rounded-lg border border-white/8 bg-[#0B0F17] p-2.5">
+                  <div className="text-[10px] text-slate-400 uppercase tracking-wider">{stat.label}</div>
+                  <div className="font-mono text-xs sm:text-sm font-bold text-white mt-1">{stat.value}</div>
+                </div>
+              ))}
+            </div>
+
+            {referral.recentReferrals.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="text-[10px] uppercase text-slate-400 border-b border-white/10">
+                    <tr>
+                      <th className="py-2 pr-3">Member</th>
+                      <th className="py-2 pr-3">Plan</th>
+                      <th className="py-2 pr-3">Bonus</th>
+                      <th className="py-2">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {referral.recentReferrals.map((row) => (
+                      <tr key={row.id}>
+                        <td className="py-2 pr-3 text-slate-200">{row.referredName}</td>
+                        <td className="py-2 pr-3 font-mono text-slate-400">{row.plan}</td>
+                        <td className="py-2 pr-3 font-mono text-[#E5B85C]">
+                          {row.currency} {row.bonusAmount.toFixed(2)}
+                        </td>
+                        <td className="py-2 font-mono text-[11px]">{row.status}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        )}
 
         {/* MT5 Details Form — STRICTLY Active Auto Trading Users Only */}
         {subUser.canAccessMt5Form && (
@@ -241,7 +365,6 @@ export function AccountSubscriptionView({
         </p>
       </div>
 
-      {/* Signals-Only Privacy Notice */}
       <div className="bg-[#0E131D] border border-emerald-500/30 rounded-lg p-4 flex items-start gap-3">
         <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
         <div className="space-y-1 text-xs">
@@ -253,7 +376,6 @@ export function AccountSubscriptionView({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Subscription Summary */}
         <section className="bg-[#0E131D] border border-white/10 rounded-lg p-4 sm:p-6 space-y-4">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-[#D4A853]">
             Subscription Status
@@ -312,7 +434,6 @@ export function AccountSubscriptionView({
           )}
         </section>
 
-        {/* Security & Cloud */}
         <section className="bg-[#0E131D] border border-white/10 rounded-lg p-4 sm:p-6 space-y-4">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-[#D4A853]">
             Security &amp; Account Backup

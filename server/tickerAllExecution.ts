@@ -251,8 +251,21 @@ export class TickerAllApiError extends Error {
 }
 
 function isGoldLikeSymbol(symbol: string | null | undefined): boolean {
-  const upper = (symbol || 'XAUUSD').toUpperCase();
+  const upper = (symbol || 'GOLD').toUpperCase();
   return upper.includes('XAU') || upper.includes('GOLD');
+}
+
+export function validateStrictMasterGoldSymbol(symbol: string | null | undefined): string {
+  const clean = String(symbol || '').trim().toUpperCase();
+  if (clean !== 'GOLD') {
+    throw new TickerAllApiError({
+      status: 400,
+      code: 'SYMBOL_MISMATCH',
+      message: `XM Master execution strictly requires symbol "GOLD". Refusing to send "${clean || '(empty)'}" to master account.`,
+      outcome: 'not_sent',
+    });
+  }
+  return 'GOLD';
 }
 
 function resolveRuntimeConfig(opts?: TickerAllExecutionOptions) {
@@ -1968,9 +1981,278 @@ export function getTickerAllCapabilitiesReport(settings?: StrategySettings) {
     streamingFeed: 'WebSocket ticks, account equity/balance/margin, OHLC history',
     historicalRest: 'GET /v1/accounts/:id/candles & /v1/accounts/:id/history',
     tradeExecution:
-      `Official TickerAll REST API (/v1/accounts/:id/orders, /positions, /positions/close-all) · Phase 1 Target: XM Demo (#${envCfg.accountNumber || 'Env Pending'})`,
+      `Official TickerAll REST API (/v1/accounts/:id/orders, /positions, /v1/copy/sets) · XM Master Symbol: GOLD (#${envCfg.accountNumber || 'Env/Admin Pending'})`,
     demoOnlySafetyLock: !isLiveExecutionAllowedByEnv(),
-    symbolMapping: `Feed: GOLD -> Order Symbol: ${cfg.xauusdSymbol}`,
-    idempotency: 'Unique Idempotency-Key header + persistent comment reconciliation (<=31 chars)',
+    symbolMapping: `Master: GOLD -> Per-follower overrides via /v1/copy/sets (e.g. { GOLD: "XAUUSD" })`,
+    idempotency: 'Unique Idempotency-Key header + persistent DB unique key + comment reconciliation (<=31 chars)',
   };
 }
+
+// ---------------------------------------------------------------------------
+// XM MT5 MASTER ACCOUNT EXECUTION (Strictly GOLD, explicit admin activation)
+// ---------------------------------------------------------------------------
+
+export interface MasterGoldOrderRequest {
+  accountId: string;
+  accountMode: 'DEMO' | 'LIVE';
+  masterTradingEnabled: boolean;
+  liveTradingActivated: boolean;
+  connectionStatus: string;
+  symbol: string;
+  side: 'BUY' | 'SELL';
+  volume: number;
+  stopLoss?: number | null;
+  takeProfit?: number | null;
+  comment?: string;
+  idempotencyKey: string;
+  opts?: TickerAllExecutionOptions;
+}
+
+export async function executeMasterGoldOrder(
+  params: MasterGoldOrderRequest
+): Promise<TickerAllOrderResponse> {
+  if (!params.masterTradingEnabled) {
+    throw new TickerAllApiError({
+      status: 403,
+      code: 'TRADING_DISABLED',
+      message: 'XM Master trading is currently disabled. Enable it explicitly in Admin > XM Master Account.',
+      outcome: 'not_sent',
+    });
+  }
+
+  if (params.connectionStatus !== 'CONNECTED') {
+    throw new TickerAllApiError({
+      status: 409,
+      code: 'MASTER_DISCONNECTED',
+      message: `XM Master account is not connected (status: ${params.connectionStatus}). Refusing to execute order.`,
+      outcome: 'not_sent',
+    });
+  }
+
+  const symbol = validateStrictMasterGoldSymbol(params.symbol);
+
+  if (params.accountMode === 'LIVE') {
+    const cfg = resolveRuntimeConfig(params.opts);
+    if (!params.liveTradingActivated || !cfg.allowLiveExecution) {
+      throw new TickerAllApiError({
+        status: 403,
+        code: 'LIVE_TRADING_LOCKED',
+        message:
+          'LIVE trading requires both explicit admin Live Activation AND TICKERALL_ALLOW_LIVE_EXECUTION=true on the server.',
+        outcome: 'not_sent',
+      });
+    }
+  }
+
+  const accountId = String(params.accountId || '').trim();
+  if (!accountId) {
+    throw new TickerAllApiError({
+      status: 400,
+      code: 'MISSING_MASTER_ACCOUNT_ID',
+      message: 'Missing TickerAll master account ID.',
+      outcome: 'not_sent',
+    });
+  }
+
+  const volume = Number(params.volume);
+  if (!Number.isFinite(volume) || volume <= 0 || volume > 100) {
+    throw new TickerAllApiError({
+      status: 400,
+      code: 'INVALID_VOLUME',
+      message: 'Order lot size must be a positive number (<= 100).',
+      outcome: 'not_sent',
+    });
+  }
+
+  const body: Record<string, unknown> = {
+    type: 'market',
+    symbol,
+    side: params.side,
+    volume: Number(volume.toFixed(2)),
+  };
+  if (typeof params.stopLoss === 'number' && Number.isFinite(params.stopLoss) && params.stopLoss > 0) {
+    body.stopLoss = Number(params.stopLoss.toFixed(2));
+  }
+  if (typeof params.takeProfit === 'number' && Number.isFinite(params.takeProfit) && params.takeProfit > 0) {
+    body.takeProfit = Number(params.takeProfit.toFixed(2));
+  }
+  if (params.comment) {
+    body.comment = params.comment.slice(0, 31);
+  }
+
+  return tickerAllRequest<TickerAllOrderResponse>({
+    method: 'POST',
+    path: `/v1/accounts/${encodeURIComponent(accountId)}/orders`,
+    body,
+    idempotencyKey: params.idempotencyKey,
+    stateChanging: true,
+    opts: params.opts,
+  });
+}
+
+export async function modifyMasterGoldPosition(params: {
+  accountId: string;
+  ticket: string | number;
+  stopLoss?: number | null;
+  takeProfit?: number | null;
+  masterTradingEnabled: boolean;
+  connectionStatus: string;
+  opts?: TickerAllExecutionOptions;
+}): Promise<TickerAllModifyPositionResponse> {
+  if (!params.masterTradingEnabled) {
+    throw new TickerAllApiError({
+      status: 403,
+      code: 'TRADING_DISABLED',
+      message: 'XM Master trading is currently disabled.',
+      outcome: 'not_sent',
+    });
+  }
+  if (params.connectionStatus !== 'CONNECTED') {
+    throw new TickerAllApiError({
+      status: 409,
+      code: 'MASTER_DISCONNECTED',
+      message: 'XM Master account is not connected.',
+      outcome: 'not_sent',
+    });
+  }
+  const body: Record<string, unknown> = {};
+  if (params.stopLoss !== undefined) body.stopLoss = params.stopLoss;
+  if (params.takeProfit !== undefined) body.takeProfit = params.takeProfit;
+
+  return tickerAllRequest<TickerAllModifyPositionResponse>({
+    method: 'PATCH',
+    path: `/v1/accounts/${encodeURIComponent(params.accountId)}/positions/${encodeURIComponent(String(params.ticket))}`,
+    body,
+    stateChanging: true,
+    opts: params.opts,
+  });
+}
+
+export async function closeMasterGoldPosition(params: {
+  accountId: string;
+  ticket: string | number;
+  volume?: number;
+  connectionStatus: string;
+  opts?: TickerAllExecutionOptions;
+}): Promise<TickerAllClosePositionResponse> {
+  if (params.connectionStatus !== 'CONNECTED') {
+    throw new TickerAllApiError({
+      status: 409,
+      code: 'MASTER_DISCONNECTED',
+      message: 'XM Master account is not connected.',
+      outcome: 'not_sent',
+    });
+  }
+  const query =
+    typeof params.volume === 'number' && Number.isFinite(params.volume) && params.volume > 0
+      ? `?volume=${encodeURIComponent(String(params.volume))}`
+      : '';
+
+  return tickerAllRequest<TickerAllClosePositionResponse>({
+    method: 'DELETE',
+    path: `/v1/accounts/${encodeURIComponent(params.accountId)}/positions/${encodeURIComponent(String(params.ticket))}${query}`,
+    stateChanging: true,
+    opts: params.opts,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// OFFICIAL TICKERALL COPY TRADING SETS (/v1/copy/sets)
+// Supports follower broker symbolOverrides (e.g. { GOLD: "XAUUSD" })
+// ---------------------------------------------------------------------------
+
+export interface TickerAllCopyFollowerInput {
+  followerAccountId: string;
+  sizingMethod?: 'multiplier' | 'fixed_lot' | 'equity_ratio';
+  multiplier?: number;
+  fixedLot?: number;
+  symbolOverrides?: Record<string, string>;
+}
+
+export interface TickerAllCopySetResponse {
+  id: string;
+  name?: string;
+  masterAccountId?: string;
+  state?: string;
+  followers?: Array<Record<string, unknown>>;
+  [k: string]: unknown;
+}
+
+export async function listTickerAllCopySets(
+  opts?: TickerAllExecutionOptions
+): Promise<TickerAllCopySetResponse[]> {
+  const res = await tickerAllRequest<
+    TickerAllCopySetResponse[] | { sets?: TickerAllCopySetResponse[]; data?: TickerAllCopySetResponse[] }
+  >({
+    method: 'GET',
+    path: '/v1/copy/sets',
+    opts,
+  });
+  if (Array.isArray(res)) return res;
+  if (Array.isArray(res?.sets)) return res.sets;
+  if (Array.isArray(res?.data)) return res.data;
+  return [];
+}
+
+export async function getTickerAllCopySet(
+  setId: string,
+  opts?: TickerAllExecutionOptions
+): Promise<TickerAllCopySetResponse> {
+  return tickerAllRequest<TickerAllCopySetResponse>({
+    method: 'GET',
+    path: `/v1/copy/sets/${encodeURIComponent(setId)}`,
+    opts,
+  });
+}
+
+export async function createTickerAllCopySet(
+  payload: {
+    name: string;
+    masterAccountId: string;
+    followers: TickerAllCopyFollowerInput[];
+  },
+  opts?: TickerAllExecutionOptions
+): Promise<TickerAllCopySetResponse> {
+  return tickerAllRequest<TickerAllCopySetResponse>({
+    method: 'POST',
+    path: '/v1/copy/sets',
+    body: {
+      name: payload.name,
+      masterAccountId: payload.masterAccountId,
+      followers: payload.followers,
+    },
+    stateChanging: true,
+    opts,
+  });
+}
+
+export async function updateTickerAllCopySet(
+  setId: string,
+  patch: {
+    name?: string;
+    state?: 'armed' | 'paused';
+    followers?: TickerAllCopyFollowerInput[];
+  },
+  opts?: TickerAllExecutionOptions
+): Promise<TickerAllCopySetResponse> {
+  return tickerAllRequest<TickerAllCopySetResponse>({
+    method: 'PATCH',
+    path: `/v1/copy/sets/${encodeURIComponent(setId)}`,
+    body: patch as Record<string, unknown>,
+    stateChanging: true,
+    opts,
+  });
+}
+
+export async function deleteTickerAllCopySet(
+  setId: string,
+  opts?: TickerAllExecutionOptions
+): Promise<{ deleted: boolean }> {
+  return tickerAllRequest<{ deleted: boolean }>({
+    method: 'DELETE',
+    path: `/v1/copy/sets/${encodeURIComponent(setId)}`,
+    stateChanging: true,
+    opts,
+  });
+}
+

@@ -148,7 +148,7 @@ export const DEFAULT_EMA_PRO_CONFIG: EmaStochasticProConfig = {
   maxQuoteAgeSeconds: 15,
   signalExpiryMinutes: 15,
   maxEntryDeviationPips: 15, // $1.50 max entry slippage drift
-  xauusdSymbol: 'XAUUSD',
+  xauusdSymbol: 'GOLD',
   demoOnlyMode: true,
   liveTradingAuthorized: false,
   allowBuy: true,
@@ -227,7 +227,7 @@ export function mergeEmaProConfig(
     maxQuoteAgeSeconds: Math.max(3, Math.min(120, finiteNum(partial?.maxQuoteAgeSeconds, DEFAULT_EMA_PRO_CONFIG.maxQuoteAgeSeconds))),
     signalExpiryMinutes: Math.max(1, Math.min(60, finiteNum(partial?.signalExpiryMinutes, DEFAULT_EMA_PRO_CONFIG.signalExpiryMinutes))),
     maxEntryDeviationPips: Math.max(1, Math.min(100, finiteNum(partial?.maxEntryDeviationPips, DEFAULT_EMA_PRO_CONFIG.maxEntryDeviationPips))),
-    xauusdSymbol: String(partial?.xauusdSymbol ?? DEFAULT_EMA_PRO_CONFIG.xauusdSymbol).trim() || 'XAUUSD',
+    xauusdSymbol: String(partial?.xauusdSymbol ?? DEFAULT_EMA_PRO_CONFIG.xauusdSymbol).trim() || 'GOLD',
     demoOnlyMode: partial?.demoOnlyMode ?? DEFAULT_EMA_PRO_CONFIG.demoOnlyMode,
     liveTradingAuthorized: partial?.liveTradingAuthorized ?? DEFAULT_EMA_PRO_CONFIG.liveTradingAuthorized,
     allowBuy: partial?.allowBuy ?? DEFAULT_EMA_PRO_CONFIG.allowBuy,
@@ -1158,7 +1158,7 @@ export function evaluateEmaStochasticProSignal(params: {
   const clock = getLusakaClock(nowMs);
   const symbolSpec: SymbolSpecification = params.symbolSpec ?? {
     ...DEFAULT_SYMBOL_SPEC,
-    symbol: cfg.xauusdSymbol || 'XAUUSD',
+    symbol: cfg.xauusdSymbol || 'GOLD',
     commissionPerLot: cfg.commissionPerLot,
   };
 
@@ -2500,7 +2500,7 @@ function executeBacktestSimulation(params: {
   const cfg = mergeEmaProConfig(settings.emaPro);
   const rawSymbolSpec: SymbolSpecification = params.symbolSpec ?? {
     ...DEFAULT_SYMBOL_SPEC,
-    symbol: cfg.xauusdSymbol || 'XAUUSD',
+    symbol: cfg.xauusdSymbol || 'GOLD',
     commissionPerLot: cfg.commissionPerLot,
   };
   // For small starting balances ($100-$250), use micro/cent contract unit (1 oz/lot) so risk % sizing & compounding work without rejecting standard 0.01 lots

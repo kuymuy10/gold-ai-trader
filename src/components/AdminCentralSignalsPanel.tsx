@@ -53,7 +53,7 @@ export function AdminCentralSignalsPanel() {
   // Editable config state
   const [enabled, setEnabled] = useState(true);
   const [autoPublish, setAutoPublish] = useState(true);
-  const [instrumentsText, setInstrumentsText] = useState('XAUUSD');
+  const [instrumentsText, setInstrumentsText] = useState('GOLD');
   const [defaultTimeframe, setDefaultTimeframe] = useState('M5 / M15 / H1');
   const [expiryMinutes, setExpiryMinutes] = useState('15');
   const [emaFast, setEmaFast] = useState('9');
@@ -156,7 +156,7 @@ export function AdminCentralSignalsPanel() {
         body: JSON.stringify({
           enabled,
           autoPublish,
-          instruments: instruments.length > 0 ? instruments : ['XAUUSD'],
+          instruments: instruments.length > 0 ? instruments : ['GOLD'],
           defaultTimeframe: defaultTimeframe.trim() || 'M5 / M15 / H1',
           signalExpiryMinutes: Number(expiryMinutes) || 15,
           strategySettings: {

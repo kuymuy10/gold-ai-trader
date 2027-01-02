@@ -11,7 +11,7 @@ import type {
 } from '../types/connectivity.ts';
 
 export const DEFAULT_SYMBOL_SPEC: SymbolSpecification = {
-  symbol: 'XAUUSD',
+  symbol: 'GOLD',
   digits: 2,
   pointSize: 0.01,
   tickSize: 0.01,
@@ -181,7 +181,7 @@ export function resolveSymbolSpecification(params: {
       : base.commissionPerLot;
 
   return {
-    symbol: (params.symbol || base.symbol || 'XAUUSD').trim(),
+    symbol: (params.symbol || base.symbol || 'GOLD').trim(),
     digits,
     pointSize,
     tickSize,

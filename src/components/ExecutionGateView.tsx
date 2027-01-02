@@ -17,7 +17,7 @@ import { mergeEmaProConfig } from '../utils/emaStochasticPro';
 import { inferSymbolDigits } from '../utils/telegramSignalParser';
 
 function formatSymbolPrice(val: number, symbol?: string | null): string {
-  const sym = (symbol || 'XAUUSD').toUpperCase();
+  const sym = (symbol || 'GOLD').toUpperCase();
   const isGold = sym.includes('XAU') || sym.includes('GOLD');
   const digits = inferSymbolDigits(sym);
   return isGold ? `$${val.toFixed(digits)}` : val.toFixed(digits);
@@ -482,7 +482,7 @@ export function ExecutionGateView({
                 <tbody className="divide-y divide-white/6">
                   {openPositions.map((pos) => (
                     <tr key={pos.id}>
-                      <td className="py-2 pr-2 text-slate-200 font-semibold">{pos.symbol || 'XAUUSD'}</td>
+                      <td className="py-2 pr-2 text-slate-200 font-semibold">{pos.symbol || 'GOLD'}</td>
                       <td className={`py-2 pr-2 font-bold ${pos.side === 'BUY' ? 'text-emerald-300' : 'text-red-300'}`}>
                         {pos.side}
                       </td>
